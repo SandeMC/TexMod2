@@ -46,7 +46,7 @@ fn usage() -> String {
     "texmod2 <command>\n\
      \n\
      Commands:\n\
-       hash <file>                          print the TexMod checksum of a file\n\
+       hash <file>                          print the TexMod checksum (DDS level-0 surface)\n\
        def <def-file>                       parse and print a .def/.log\n\
        tpf info <file.tpf>                  list entries, def, and comment\n\
        tpf def <file.tpf>                   print every texmod.def mapping\n\
@@ -64,7 +64,22 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
 fn cmd_hash(args: &[String]) -> Result<(), String> {
     let path = args.first().ok_or("usage: texmod2 hash <file>")?;
     let data = read(path)?;
-    println!("{}", format_hash(texmod_checksum(&data)));
+    // For a DDS, compute TexMod's texture hash over the level-0 surface
+    // (`bits_per_pixel * w * h / 8` bytes); otherwise hash the raw bytes.
+    let hash = match texture::parse_header(&data) {
+        Ok(info) if info.width > 0 && info.height > 0 => {
+            let size = texmod_core::hash::texmod_hash_len(
+                info.format.bits_per_pixel(),
+                info.width,
+                info.height,
+            );
+            let start = info.data_offset.min(data.len());
+            let end = (start + size).min(data.len());
+            texmod_checksum(&data[start..end])
+        }
+        _ => texmod_checksum(&data),
+    };
+    println!("{}", format_hash(hash));
     Ok(())
 }
 
