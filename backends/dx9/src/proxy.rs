@@ -210,6 +210,23 @@ static EV_DEV: AtomicU32 = AtomicU32::new(0);
 static EV_TEX: AtomicU32 = AtomicU32::new(0);
 static EV_LOCK: AtomicU32 = AtomicU32::new(0);
 static EV_UNLOCK: AtomicU32 = AtomicU32::new(0);
+static EV_SETTEX: AtomicU32 = AtomicU32::new(0);
+static EV_ENDSCENE: AtomicU32 = AtomicU32::new(0);
+
+/// `IID_IDirect3DDevice9Ex`.
+#[repr(C)]
+struct Guid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+const IID_ID3DDEVICE9EX: Guid = Guid {
+    d1: 0xB18B_10CE,
+    d2: 0x2649,
+    d3: 0x405A,
+    d4: [0x87, 0x0F, 0x95, 0xF7, 0x77, 0xD4, 0x31, 0x3A],
+};
 
 /// Log the first few occurrences of an event (progress markers).
 fn count_event(slot: &AtomicU32, tag: &str, limit: u32) {
@@ -435,20 +452,44 @@ extern "system" fn hook_create_device_ex(
 unsafe fn on_device_created(device: *mut c_void) {
     count_event(&EV_DEV, "device-created", 3);
     let vt = win32::vtable_of(device);
+
+    // Many runtimes expose the device through the IDirect3DDevice9Ex interface,
+    // whose vtable is separate from the plain IDirect3DDevice9 vtable. Patch both.
+    let qi: extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT =
+        std::mem::transmute(*vt);
+    let mut ex: *mut c_void = std::ptr::null_mut();
+    let ex_vt = if qi(device, &IID_ID3DDEVICE9EX, &mut ex) == S_OK && !ex.is_null() {
+        let v = win32::vtable_of(ex);
+        let release: extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*win32::vtable_of(ex).add(2));
+        release(ex);
+        Some(v)
+    } else {
+        None
+    };
+
     let mut st = state_lock();
     st.device = device;
-    if st.hooked_device_vt != vt as usize {
-        st.originals.create_texture = win32::patch_slot(
-            vt,
-            D3DDEV_CREATE_TEXTURE,
-            hook_create_texture as *mut c_void,
-        );
-        st.originals.set_texture =
-            win32::patch_slot(vt, D3DDEV_SET_TEXTURE, hook_set_texture as *mut c_void);
-        st.originals.end_scene =
-            win32::patch_slot(vt, D3DDEV_END_SCENE, hook_end_scene as *mut c_void);
-        st.hooked_device_vt = vt as usize;
+    patch_device_vtable(vt, &mut st);
+    if let Some(v) = ex_vt {
+        count_event(&EV_DEV, "device-ex-vtable", 1);
+        patch_device_vtable(v, &mut st);
     }
+}
+
+unsafe fn patch_device_vtable(vt: *mut *mut c_void, st: &mut State) {
+    if st.hooked_device_vt == vt as usize {
+        return;
+    }
+    st.originals.create_texture = win32::patch_slot(
+        vt,
+        D3DDEV_CREATE_TEXTURE,
+        hook_create_texture as *mut c_void,
+    );
+    st.originals.set_texture =
+        win32::patch_slot(vt, D3DDEV_SET_TEXTURE, hook_set_texture as *mut c_void);
+    st.originals.end_scene = win32::patch_slot(vt, D3DDEV_END_SCENE, hook_end_scene as *mut c_void);
+    st.hooked_device_vt = vt as usize;
 }
 
 // --- IDirect3DDevice9 hooks ------------------------------------------------
@@ -580,6 +621,7 @@ extern "system" fn hook_set_texture(
     stage: u32,
     texture: *mut c_void,
 ) -> HRESULT {
+    count_event(&EV_SETTEX, "set-texture", 1);
     let orig = state_lock().originals.set_texture;
     if orig.is_null() {
         return -1;
@@ -594,6 +636,7 @@ extern "system" fn hook_set_texture(
 }
 
 extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
+    count_event(&EV_ENDSCENE, "end-scene", 1);
     let orig = state_lock().originals.end_scene;
     if orig.is_null() {
         return -1;
