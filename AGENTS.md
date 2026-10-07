@@ -7,6 +7,11 @@
 - Test: `cargo test --workspace`
 - Lint: `cargo clippy --workspace --all-targets`
 - Format: `cargo fmt --all`
+- Build the GUI: `cargo build -p texmod-gui --features gui`
+- Build the DX9 proxy (Windows): `cargo build -p texmod-dx9` (output
+  `target/debug/texmod_dx9.dll`; ship it as `d3d9.dll`). For a 32-bit game build
+  for `i686-pc-windows-msvc` and export `Direct3DCreate9`/`Direct3DCreate9Ex`
+  undecorated via a `.def`.
 
 ## Layout
 

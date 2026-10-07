@@ -17,6 +17,7 @@ gui = ["dep:eframe", "dep:egui", "dep:rfd"]
 
 [dependencies]
 texmod-core = { path = "../texmod-core" }
+texmod-host = { path = "../texmod-host" }
 eframe = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }

@@ -3041,6 +3041,7 @@ dependencies = [
  "egui",
  "rfd",
  "texmod-core",
+ "texmod-host",
 ]
 
 [[package]]

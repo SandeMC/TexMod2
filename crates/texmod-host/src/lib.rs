@@ -13,6 +13,9 @@ pub mod pipe;
 #[cfg(windows)]
 pub mod server;
 
+#[cfg(windows)]
+pub use server::{GameInfo, Server};
+
 pub use connection::Connection;
 
 /// Default named-pipe name shared by the host server and the injected backend.
