@@ -8,6 +8,10 @@ backends.
 produces texture hashes identical to TexMod, so every existing `.tpf` mod keeps working. The only
 intended v1 improvement is speed/efficiency; new matching heuristics are deferred to v2.
 
+**Primary use case:** loading existing `.tpf` mods into a running game faster and more efficiently
+than original TexMod (the DX9 replacement path). Creating packages (Logging/Build modes) is kept
+for compatibility but is secondary.
+
 ## Status
 
 Strict-parity hashing is **verified**. TexMod's texture checksum is a reflected CRC-32
@@ -27,6 +31,9 @@ The DX9 proxy, the host named-pipe server, the launcher, the CLI, and the egui G
   build with `--features gui`.
 - `backends/dx9` — Windows `d3d9.dll` proxy (vtable hooks, texture hashing,
   D3DX-based replacement, IPC client). Build with `cargo build -p texmod-dx9`.
+- Replacement hot path is lock-free: `SetTexture` reads its original and flags from atomics and
+  passes straight through when no package is loaded; the state mutex is only touched when a modded
+  texture actually needs resolving. Diagnostics are opt-in (`TEXMOD2_DEBUG`).
 
 Install & usage — see [`docs/INSTALL.md`](docs/INSTALL.md).
 

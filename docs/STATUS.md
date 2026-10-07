@@ -16,6 +16,7 @@ _Last updated: 2026-10-08_
 | DX9 proxy `d3d9.dll` | `backends/dx9` | builds; **exports verified in IDA** (`Direct3DCreate9`, `Direct3DCreate9Ex`); vtable hooks for CreateDevice/CreateTexture/SetTexture/EndScene/Present/LockRect/UnlockRect; **hook-locks** its device slots against the ASI stack restoring the vtable; D3DX replacement + opt-in ID3DXFont OSD + save-all DDS logging |
 | **In-game DX9 capture** | `backends/dx9` | one real NFSU2 race → **2041 unique hashes** + 2041 surface dumps (DXT1/DXT3/DXT5 + A8R8G8B8, all `D3DPOOL_MANAGED`); **69/110 `NFSU2.tpf` def hashes match exactly** (`tests/oracle.rs`) |
 | In-game controls (parity) | `backends/dx9` | numpad `+`/`-` select the current texture, `*` filters to drawn, `/`/`,` reset/reload; configurable log key saves the selected texture as DDS; OSD shows `repl/selection/hash/dims` |
+| Replacement hot path (efficiency) | `backends/dx9` | `SetTexture`/`EndScene` return their original via `AtomicPtr`; with no package loaded they pass through with **no lock**; diagnostics are opt-in (`TEXMOD2_DEBUG`), so normal play does no file I/O |
 | Release packaging / CI | `.github/workflows/ci.yml`, `docs/INSTALL.md` | fmt + clippy `-D warnings` + tests on `windows-latest`; release job builds/upload `d3d9.dll` (x86), `texmod2.exe`, `texmod2-gui.exe` |
 | Named-pipe transport + server | `texmod-host::pipe`, `server` | tests round-trip over a real Windows named pipe; server broadcast test |
 | Launcher (drop-in d3d9.dll + restore) | `texmod-host::launcher` | test installs/restores; refuses system directories |
