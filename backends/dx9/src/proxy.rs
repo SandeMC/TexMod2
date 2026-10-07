@@ -122,6 +122,7 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
 /// Proxy for `Direct3DCreate9`.
 #[no_mangle]
 pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
+    crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9\0");
     if create.is_null() {
         return std::ptr::null_mut();
@@ -138,6 +139,7 @@ pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
 #[no_mangle]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn Direct3DCreate9Ex(sdk_version: u32, out: *mut *mut c_void) -> HRESULT {
+    crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9Ex\0");
     if create.is_null() {
         return -1;
@@ -239,8 +241,11 @@ unsafe fn on_device_created(device: *mut c_void) {
     let mut st = state_lock();
     st.device = device;
     if st.hooked_device_vt != vt as usize {
-        st.originals.create_texture =
-            win32::patch_slot(vt, D3DDEV_CREATE_TEXTURE, hook_create_texture as *mut c_void);
+        st.originals.create_texture = win32::patch_slot(
+            vt,
+            D3DDEV_CREATE_TEXTURE,
+            hook_create_texture as *mut c_void,
+        );
         st.originals.set_texture =
             win32::patch_slot(vt, D3DDEV_SET_TEXTURE, hook_set_texture as *mut c_void);
         st.originals.end_scene =
@@ -288,8 +293,9 @@ extern "system" fn hook_create_texture(
             // Hook the texture vtable once (shared by all textures of this class).
             let tvt = unsafe { win32::vtable_of(tex) };
             if st.hooked_texture_vt != tvt as usize {
-                st.originals.lock_rect =
-                    unsafe { win32::patch_slot(tvt, D3DTEX_LOCK_RECT, hook_lock_rect as *mut c_void) };
+                st.originals.lock_rect = unsafe {
+                    win32::patch_slot(tvt, D3DTEX_LOCK_RECT, hook_lock_rect as *mut c_void)
+                };
                 st.originals.unlock_rect = unsafe {
                     win32::patch_slot(tvt, D3DTEX_UNLOCK_RECT, hook_unlock_rect as *mut c_void)
                 };
@@ -316,11 +322,13 @@ extern "system" fn hook_lock_rect(
     let hr = f(this, level, locked, rect, flags);
     if hr == S_OK && level == 0 && !locked.is_null() {
         let lr = unsafe { &*locked };
-        state()
-            .lock()
-            .unwrap()
-            .locks
-            .insert(this as usize, LockRec { bits: lr.bits as usize, pitch: lr.pitch });
+        state().lock().unwrap().locks.insert(
+            this as usize,
+            LockRec {
+                bits: lr.bits as usize,
+                pitch: lr.pitch,
+            },
+        );
     }
     hr
 }
@@ -350,7 +358,11 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
     f(this, level)
 }
 
-extern "system" fn hook_set_texture(this: *mut c_void, stage: u32, texture: *mut c_void) -> HRESULT {
+extern "system" fn hook_set_texture(
+    this: *mut c_void,
+    stage: u32,
+    texture: *mut c_void,
+) -> HRESULT {
     let orig = state_lock().originals.set_texture;
     if orig.is_null() {
         return -1;
@@ -446,6 +458,8 @@ fn d3dx_create_from_memory() -> *mut c_void {
         if module.is_null() {
             return 0;
         }
-        unsafe { win32::GetProcAddress(module, b"D3DXCreateTextureFromFileInMemory\0".as_ptr()) as usize }
+        unsafe {
+            win32::GetProcAddress(module, b"D3DXCreateTextureFromFileInMemory\0".as_ptr()) as usize
+        }
     }) as *mut c_void
 }

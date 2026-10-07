@@ -7,6 +7,15 @@ use texmod_core::package::Package;
 use texmod_core::protocol::{encode, Replacement, ServerMessage};
 use texmod_core::Result;
 
+pub mod connection;
+#[cfg(windows)]
+pub mod pipe;
+
+pub use connection::Connection;
+
+/// Default named-pipe name shared by the host server and the injected backend.
+pub const PIPE_NAME: &str = "TexMod2";
+
 /// A graphics backend that can attach to a game and accept replacement sets.
 pub trait Backend {
     /// Human-readable backend name (e.g. "dx9").

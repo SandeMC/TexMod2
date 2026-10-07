@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 texmod-core = { path = "../../crates/texmod-core" }
+texmod-host = { path = "../../crates/texmod-host" }

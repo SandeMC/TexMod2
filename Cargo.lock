@@ -3030,6 +3030,7 @@ name = "texmod-dx9"
 version = "0.1.0"
 dependencies = [
  "texmod-core",
+ "texmod-host",
 ]
 
 [[package]]

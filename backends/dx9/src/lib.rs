@@ -15,6 +15,8 @@
 //! `.def` because x64 has no stdcall name decoration.
 
 #[cfg(windows)]
+mod ipc;
+#[cfg(windows)]
 mod proxy;
 #[cfg(windows)]
 mod win32;

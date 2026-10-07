@@ -33,8 +33,8 @@ pub fn read_frame<T: DeserializeOwned, R: Read>(r: &mut R) -> io::Result<Option<
     }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
-    let msg = serde_json::from_slice(&buf)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let msg =
+        serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(Some(msg))
 }
 
@@ -47,11 +47,7 @@ mod tests {
     #[test]
     fn round_trips_multiple_messages() {
         let mut buf: Vec<u8> = Vec::new();
-        write_frame(
-            &mut buf,
-            &ServerMessage::Welcome { protocol: 1 },
-        )
-        .unwrap();
+        write_frame(&mut buf, &ServerMessage::Welcome { protocol: 1 }).unwrap();
         write_frame(
             &mut buf,
             &ServerMessage::SetLogging {
