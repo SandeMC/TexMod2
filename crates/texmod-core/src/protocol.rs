@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 /// Protocol revision. Bump on any breaking change to the message set.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Maximum accepted frame body size (guards against corrupt/hostile length
+/// prefixes). 64 MiB is comfortably above the largest single texture.
+pub const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Replacement {
     /// Hash of the original target texture.

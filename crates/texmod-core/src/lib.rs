@@ -12,6 +12,7 @@ pub mod package;
 pub mod protocol;
 pub mod texture;
 pub mod tpf;
+pub mod transport;
 pub mod zip;
 pub mod zipcrypto;
 
