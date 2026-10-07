@@ -40,6 +40,11 @@ fn run() {
                         Ok(Some(ServerMessage::SetReplacements { replacements })) => {
                             proxy::set_replacements(replacements);
                         }
+                        Ok(Some(ServerMessage::SetFlags {
+                            replace_overlay, ..
+                        })) => {
+                            proxy::set_osd(replace_overlay);
+                        }
                         Ok(Some(ServerMessage::Bye)) | Ok(None) | Err(_) => break,
                         Ok(Some(_)) => {}
                     }

@@ -37,6 +37,8 @@ const D3DDEV_END_SCENE: usize = 42;
 const D3DTEX_LOCK_RECT: usize = 19;
 const D3DTEX_UNLOCK_RECT: usize = 20;
 
+const ID3DXFONT_DRAWTEXTA: usize = 9;
+
 #[repr(C)]
 pub struct D3DLockedRect {
     pub pitch: i32,
@@ -77,6 +79,18 @@ struct State {
     cache: HashMap<u32, *mut c_void>,
     hooked_device_vt: usize,
     hooked_texture_vt: usize,
+    /// Lazily-created `ID3DXFont` for the overlay.
+    font: *mut c_void,
+    /// Whether the in-game overlay is enabled.
+    osd: bool,
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 unsafe impl Send for State {}
@@ -101,6 +115,8 @@ fn state() -> &'static Mutex<State> {
             cache: HashMap::new(),
             hooked_device_vt: 0,
             hooked_texture_vt: 0,
+            font: std::ptr::null_mut(),
+            osd: false,
         })
     })
 }
@@ -115,6 +131,18 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
         // Drop cached textures so they are recreated from the new data.
         st.cache.clear();
     }
+}
+
+/// Enable/disable the in-game overlay.
+pub fn set_osd(enabled: bool) {
+    if let Ok(mut st) = state().lock() {
+        st.osd = enabled;
+    }
+}
+
+fn current_status() -> String {
+    let n = state_lock().replacements.len();
+    format!("TexMod2 - {n} replacement(s) loaded")
 }
 
 // --- exports ---------------------------------------------------------------
@@ -382,8 +410,12 @@ extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
         return -1;
     }
     let f: extern "system" fn(*mut c_void) -> HRESULT = unsafe { std::mem::transmute(orig) };
-    // Overlay rendering will hook in here.
-    f(this)
+    let hr = f(this);
+    if state_lock().osd {
+        let text = current_status();
+        unsafe { draw_osd(this, &text) };
+    }
+    hr
 }
 
 /// Resolve, creating if needed, the replacement texture for `texture`'s hash.
@@ -443,7 +475,31 @@ unsafe fn create_texture_from_dds(device: *mut c_void, dds: &[u8]) -> Option<*mu
 fn d3dx_create_from_memory() -> *mut c_void {
     static PTR: OnceLock<usize> = OnceLock::new();
     *PTR.get_or_init(|| {
-        // d3dx9_43.dll lives beside the game; try the system directory too.
+        let module = d3dx_module();
+        if module.is_null() {
+            return 0;
+        }
+        unsafe {
+            win32::GetProcAddress(module, b"D3DXCreateTextureFromFileInMemory\0".as_ptr()) as usize
+        }
+    }) as *mut c_void
+}
+
+fn d3dx_create_font() -> *mut c_void {
+    static PTR: OnceLock<usize> = OnceLock::new();
+    *PTR.get_or_init(|| {
+        let module = d3dx_module();
+        if module.is_null() {
+            return 0;
+        }
+        unsafe { win32::GetProcAddress(module, b"D3DXCreateFontA\0".as_ptr()) as usize }
+    }) as *mut c_void
+}
+
+/// Load `d3dx9_43.dll` from the system directory once.
+fn d3dx_module() -> *mut c_void {
+    static PTR: OnceLock<usize> = OnceLock::new();
+    *PTR.get_or_init(|| {
         let mut path = {
             let mut buf = [0u8; 260];
             let n = unsafe { win32::GetSystemDirectoryA(buf.as_mut_ptr(), 260) };
@@ -454,12 +510,93 @@ fn d3dx_create_from_memory() -> *mut c_void {
             }
         };
         path.extend_from_slice(b"\\d3dx9_43.dll\0");
-        let module = unsafe { win32::LoadLibraryA(path.as_ptr()) };
-        if module.is_null() {
-            return 0;
-        }
-        unsafe {
-            win32::GetProcAddress(module, b"D3DXCreateTextureFromFileInMemory\0".as_ptr()) as usize
-        }
+        unsafe { win32::LoadLibraryA(path.as_ptr()) as usize }
     }) as *mut c_void
+}
+
+type D3dxCreateFontA = extern "system" fn(
+    *mut c_void, // device
+    i32,         // height
+    u32,         // width
+    u32,         // weight
+    u32,         // mip levels
+    i32,         // italic
+    u32,         // charset
+    u32,         // output precision
+    u32,         // quality
+    u32,         // pitch and family
+    *const u8,   // face name
+    *mut *mut c_void,
+) -> HRESULT;
+
+/// Create the overlay font on first use.
+unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
+    if device.is_null() {
+        return std::ptr::null_mut();
+    }
+    {
+        let st = state_lock();
+        if !st.font.is_null() {
+            return st.font;
+        }
+    }
+    let create = d3dx_create_font();
+    if create.is_null() {
+        return std::ptr::null_mut();
+    }
+    let create: D3dxCreateFontA = std::mem::transmute(create);
+    let mut font: *mut c_void = std::ptr::null_mut();
+    let hr = create(
+        device,
+        16,
+        0,
+        400,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        b"Arial\0".as_ptr(),
+        &mut font,
+    );
+    if hr == S_OK && !font.is_null() {
+        state_lock().font = font;
+        font
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// Draw a status line in the top-left corner (overlay).
+unsafe fn draw_osd(device: *mut c_void, text: &str) {
+    let font = ensure_font(device);
+    if font.is_null() {
+        return;
+    }
+    let draw_text: extern "system" fn(
+        *mut c_void,
+        *mut c_void,
+        *const u8,
+        i32,
+        *mut Rect,
+        u32,
+        u32,
+    ) -> i32 = std::mem::transmute(*win32::vtable_of(font).add(ID3DXFONT_DRAWTEXTA));
+    let mut s: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
+    let mut rect = Rect {
+        left: 10,
+        top: 10,
+        right: 600,
+        bottom: 40,
+    };
+    draw_text(
+        font,
+        std::ptr::null_mut(),
+        s.as_mut_ptr(),
+        -1,
+        &mut rect,
+        0,
+        0xFFFF_FF00,
+    );
 }
