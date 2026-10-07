@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::texmod_checksum;
@@ -49,16 +49,22 @@ pub struct D3DLockedRect {
     pub bits: *mut c_void,
 }
 
-#[derive(Default)]
-struct Originals {
-    create_device: *mut c_void,
-    create_device_ex: *mut c_void,
-    create_texture: *mut c_void,
-    set_texture: *mut c_void,
-    end_scene: *mut c_void,
-    present: *mut c_void,
-    lock_rect: *mut c_void,
-    unlock_rect: *mut c_void,
+// The original (system) methods our hooks chain to. Published lock-free so the
+// hot hooks (`SetTexture`, `EndScene`, ...) never take the state mutex.
+static ORIG_CREATE_DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_CREATE_DEVICE_EX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_CREATE_TEXTURE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_SET_TEXTURE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_END_SCENE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_LOCK_RECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_UNLOCK_RECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Load an original method pointer (lock-free).
+macro_rules! orig {
+    ($slot:ident) => {
+        $slot.load(Ordering::Acquire)
+    };
 }
 
 struct LockRec {
@@ -72,7 +78,6 @@ struct LockRec {
 
 struct State {
     device: *mut c_void,
-    originals: Originals,
     /// texture pointer -> (width, height, D3DFORMAT)
     dims: HashMap<usize, (u32, u32, u32)>,
     /// texture pointer -> hash
@@ -132,7 +137,6 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| {
         Mutex::new(State {
             device: std::ptr::null_mut(),
-            originals: Originals::default(),
             dims: HashMap::new(),
             hashes: HashMap::new(),
             locks: HashMap::new(),
@@ -168,6 +172,7 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
         }
         // Drop cached textures so they are recreated from the new data.
         st.cache.clear();
+        HAS_REPLACEMENTS.store(!st.replacements.is_empty(), Ordering::Release);
     }
 }
 
@@ -198,8 +203,19 @@ fn diag_dirs() -> &'static Vec<String> {
     })
 }
 
+/// Whether diagnostics are enabled (opt-in, so normal modded play does no I/O).
+fn debug_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("TEXMOD2_DEBUG").is_some() || std::env::var_os("TEXMOD2_HASHLOG").is_some()
+    })
+}
+
 fn append_hashlog(line: &str) {
     use std::io::Write;
+    if !debug_on() {
+        return;
+    }
     let paths: Vec<String> = match std::env::var("TEXMOD2_HASHLOG").ok() {
         Some(p) => vec![p],
         None => diag_dirs()
@@ -239,6 +255,10 @@ static EV_LOCK: AtomicU32 = AtomicU32::new(0);
 static EV_UNLOCK: AtomicU32 = AtomicU32::new(0);
 static EV_SETTEX: AtomicU32 = AtomicU32::new(0);
 static EV_ENDSCENE: AtomicU32 = AtomicU32::new(0);
+
+/// Fast-path flags read on the `SetTexture` hot path without locking.
+static HAS_REPLACEMENTS: AtomicBool = AtomicBool::new(false);
+static FILTER_DRAWN: AtomicBool = AtomicBool::new(false);
 static EV_PRESENT: AtomicU32 = AtomicU32::new(0);
 static EV_CDEV: AtomicU32 = AtomicU32::new(0);
 static EV_TEXREQ: AtomicU32 = AtomicU32::new(0);
@@ -336,6 +356,7 @@ fn handle_input() {
     }
     if edge(&mut st, 2, VK_NUMPAD_MULTIPLY) {
         st.filter_drawn = !st.filter_drawn;
+        FILTER_DRAWN.store(st.filter_drawn, Ordering::Release);
     }
     if edge(&mut st, 3, VK_NUMPAD_DIVIDE) {
         st.sel = 0;
@@ -378,21 +399,15 @@ fn handle_input() {
     st.drawn.clear();
 }
 
-/// Dump the exact bytes we hashed (level-0 LockRect surface) so the size can be
-/// pinned against the package's definition. `TEXMOD2_SURFACEDIR` overrides the
-/// default `<%TEMP%|game dir>\texmod2_surfaces`.
+/// Dump the exact bytes we hashed (level-0 LockRect surface) for offline
+/// validation. Off unless `TEXMOD2_SURFACEDIR` is set, so normal play does no
+/// per-texture disk I/O.
 fn dump_surface(hash: u32, w: u32, h: u32, fmt: u32, data: &[u8]) {
-    let dirs: Vec<String> = match std::env::var("TEXMOD2_SURFACEDIR").ok() {
-        Some(p) => vec![p],
-        None => diag_dirs()
-            .iter()
-            .map(|d| format!("{d}\\texmod2_surfaces"))
-            .collect(),
+    let Ok(dir) = std::env::var("TEXMOD2_SURFACEDIR") else {
+        return;
     };
-    for dir in dirs {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(format!("{dir}\\{hash:08X}_{w}x{h}_{fmt:08X}.bin"), data);
-    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(format!("{dir}\\{hash:08X}_{w}x{h}_{fmt:08X}.bin"), data);
 }
 
 /// Toggle the overlay `*` filter and the replace overlay.
@@ -401,6 +416,7 @@ pub fn set_flags(filter_drawn: bool, replace_overlay: bool) {
         st.filter_drawn = filter_drawn;
         st.osd = replace_overlay;
     }
+    FILTER_DRAWN.store(filter_drawn, Ordering::Release);
 }
 
 /// Configure in-game texture logging.
@@ -532,16 +548,16 @@ pub extern "system" fn Direct3DCreate9Ex(sdk_version: u32, out: *mut *mut c_void
 
 unsafe fn install_id3d9_hooks(d3d9: *mut c_void, ex: bool) {
     let vt = win32::vtable_of(d3d9);
-    let mut st = state_lock();
     if ex {
-        st.originals.create_device_ex = win32::patch_slot(
+        let old = win32::patch_slot(
             vt,
             ID3D9EX_CREATE_DEVICE_EX,
             hook_create_device_ex as *mut c_void,
         );
+        ORIG_CREATE_DEVICE_EX.store(old, Ordering::Release);
     } else {
-        st.originals.create_device =
-            win32::patch_slot(vt, ID3D9_CREATE_DEVICE, hook_create_device as *mut c_void);
+        let old = win32::patch_slot(vt, ID3D9_CREATE_DEVICE, hook_create_device as *mut c_void);
+        ORIG_CREATE_DEVICE.store(old, Ordering::Release);
     }
 }
 
@@ -557,7 +573,7 @@ extern "system" fn hook_create_device(
     out: *mut *mut c_void,
 ) -> HRESULT {
     count_event(&EV_CDEV, "create-device-req", 5);
-    let orig = state_lock().originals.create_device;
+    let orig = orig!(ORIG_CREATE_DEVICE);
     if orig.is_null() {
         return -1;
     }
@@ -591,7 +607,7 @@ extern "system" fn hook_create_device_ex(
     out: *mut *mut c_void,
 ) -> HRESULT {
     count_event(&EV_CDEV, "create-device-ex-req", 5);
-    let orig = state_lock().originals.create_device_ex;
+    let orig = orig!(ORIG_CREATE_DEVICE_EX);
     if orig.is_null() {
         return -1;
     }
@@ -647,15 +663,18 @@ unsafe fn patch_device_vtable(vt: *mut *mut c_void, st: &mut State) {
     if st.hooked_device_vt == vt as usize {
         return;
     }
-    st.originals.create_texture = win32::patch_slot(
+    let old = win32::patch_slot(
         vt,
         D3DDEV_CREATE_TEXTURE,
         hook_create_texture as *mut c_void,
     );
-    st.originals.set_texture =
-        win32::patch_slot(vt, D3DDEV_SET_TEXTURE, hook_set_texture as *mut c_void);
-    st.originals.end_scene = win32::patch_slot(vt, D3DDEV_END_SCENE, hook_end_scene as *mut c_void);
-    st.originals.present = win32::patch_slot(vt, D3DDEV_PRESENT, hook_present as *mut c_void);
+    ORIG_CREATE_TEXTURE.store(old, Ordering::Release);
+    let old = win32::patch_slot(vt, D3DDEV_SET_TEXTURE, hook_set_texture as *mut c_void);
+    ORIG_SET_TEXTURE.store(old, Ordering::Release);
+    let old = win32::patch_slot(vt, D3DDEV_END_SCENE, hook_end_scene as *mut c_void);
+    ORIG_END_SCENE.store(old, Ordering::Release);
+    let old = win32::patch_slot(vt, D3DDEV_PRESENT, hook_present as *mut c_void);
+    ORIG_PRESENT.store(old, Ordering::Release);
     st.hooked_device_vt = vt as usize;
     start_vtable_monitor(vt);
 }
@@ -728,14 +747,14 @@ unsafe fn start_vtable_monitor(vt: *mut *mut c_void) {
 /// our hook calls through, so chaining to any later (inline) hook is preserved.
 unsafe fn rehook_slot(vt: *mut *mut c_void, slot: usize, hook: *mut c_void) -> *mut c_void {
     let displaced = win32::patch_slot(vt, slot, hook);
-    let mut st = state_lock();
-    match slot {
-        D3DDEV_CREATE_TEXTURE => st.originals.create_texture = displaced,
-        D3DDEV_SET_TEXTURE => st.originals.set_texture = displaced,
-        D3DDEV_END_SCENE => st.originals.end_scene = displaced,
-        D3DDEV_PRESENT => st.originals.present = displaced,
-        _ => {}
-    }
+    let target = match slot {
+        D3DDEV_CREATE_TEXTURE => &ORIG_CREATE_TEXTURE,
+        D3DDEV_SET_TEXTURE => &ORIG_SET_TEXTURE,
+        D3DDEV_END_SCENE => &ORIG_END_SCENE,
+        D3DDEV_PRESENT => &ORIG_PRESENT,
+        _ => return displaced,
+    };
+    target.store(displaced, Ordering::Release);
     displaced
 }
 
@@ -757,7 +776,7 @@ extern "system" fn hook_create_texture(
         &format!("create-texture-req {width}x{height} fmt={_format:#x} pool={_pool}"),
         20,
     );
-    let orig = state_lock().originals.create_texture;
+    let orig = orig!(ORIG_CREATE_TEXTURE);
     if orig.is_null() {
         return -1;
     }
@@ -788,12 +807,14 @@ extern "system" fn hook_create_texture(
             // Hook the texture vtable once (shared by all textures of this class).
             let tvt = unsafe { win32::vtable_of(tex) };
             if st.hooked_texture_vt != tvt as usize {
-                st.originals.lock_rect = unsafe {
+                let old = unsafe {
                     win32::patch_slot(tvt, D3DTEX_LOCK_RECT, hook_lock_rect as *mut c_void)
                 };
-                st.originals.unlock_rect = unsafe {
+                ORIG_LOCK_RECT.store(old, Ordering::Release);
+                let old = unsafe {
                     win32::patch_slot(tvt, D3DTEX_UNLOCK_RECT, hook_unlock_rect as *mut c_void)
                 };
+                ORIG_UNLOCK_RECT.store(old, Ordering::Release);
                 st.hooked_texture_vt = tvt as usize;
             }
         }
@@ -808,7 +829,7 @@ extern "system" fn hook_lock_rect(
     rect: *const c_void,
     flags: u32,
 ) -> HRESULT {
-    let orig = state_lock().originals.lock_rect;
+    let orig = orig!(ORIG_LOCK_RECT);
     if orig.is_null() {
         return -1;
     }
@@ -831,7 +852,7 @@ extern "system" fn hook_lock_rect(
 }
 
 extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
-    let orig = state_lock().originals.unlock_rect;
+    let orig = orig!(ORIG_UNLOCK_RECT);
     if orig.is_null() {
         return -1;
     }
@@ -894,23 +915,35 @@ extern "system" fn hook_set_texture(
     texture: *mut c_void,
 ) -> HRESULT {
     count_event(&EV_SETTEX, "set-texture", 5);
-    if !texture.is_null() {
-        let mut st = state_lock();
-        if let Some(&h) = st.hashes.get(&(texture as usize)) {
-            st.drawn.insert(h);
-        }
-    }
-    let orig = state_lock().originals.set_texture;
+    let orig = orig!(ORIG_SET_TEXTURE);
     if orig.is_null() {
         return -1;
     }
     let f: extern "system" fn(*mut c_void, u32, *mut c_void) -> HRESULT =
         unsafe { std::mem::transmute(orig) };
 
+    // No mods loaded: zero-overhead pass-through (still track the `*` filter).
+    if !HAS_REPLACEMENTS.load(Ordering::Acquire) {
+        if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
+            track_drawn(texture);
+        }
+        return f(this, stage, texture);
+    }
+    if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
+        track_drawn(texture);
+    }
     if let Some(replacement) = replacement_for(texture) {
         return f(this, stage, replacement);
     }
     f(this, stage, texture)
+}
+
+/// Record that `texture` was bound this frame (for the `*` filter).
+fn track_drawn(texture: *mut c_void) {
+    let mut st = state_lock();
+    if let Some(&h) = st.hashes.get(&(texture as usize)) {
+        st.drawn.insert(h);
+    }
 }
 
 extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
@@ -920,7 +953,7 @@ extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
     if frames == 0 || frames == 99 || frames == 999 {
         append_hashlog(&format!("# end-scene #{frames}"));
     }
-    let orig = state_lock().originals.end_scene;
+    let orig = orig!(ORIG_END_SCENE);
     if orig.is_null() {
         return -1;
     }
@@ -945,7 +978,7 @@ extern "system" fn hook_present(
         append_hashlog(&format!("# present #{frames}"));
     }
     handle_input();
-    let orig = state_lock().originals.present;
+    let orig = orig!(ORIG_PRESENT);
     if orig.is_null() {
         return -1;
     }
@@ -960,23 +993,20 @@ extern "system" fn hook_present(
 }
 
 /// Resolve, creating if needed, the replacement texture for `texture`'s hash.
+/// Locks the state once on the common (cache-hit / no-replacement) paths.
 fn replacement_for(texture: *mut c_void) -> Option<*mut c_void> {
     if texture.is_null() {
         return None;
     }
-    let hash = *state_lock().hashes.get(&(texture as usize))?;
-    {
+    let (hash, device, dds) = {
         let st = state_lock();
+        let hash = *st.hashes.get(&(texture as usize))?;
         if let Some(&cached) = st.cache.get(&hash) {
             return Some(cached);
         }
-        if !st.replacements.contains_key(&hash) {
-            return None;
-        }
-    }
-    // Create outside the main lock critical section as little as possible.
-    let device = state_lock().device;
-    let dds = state_lock().replacements.get(&hash).cloned()?;
+        let dds = st.replacements.get(&hash)?.clone();
+        (hash, st.device, dds)
+    };
     let created = unsafe { create_texture_from_dds(device, &dds) };
     if let Some(tex) = created {
         state_lock().cache.insert(hash, tex);
