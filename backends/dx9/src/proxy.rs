@@ -526,7 +526,11 @@ extern "system" fn hook_create_texture(
     if hr == S_OK && !out.is_null() {
         let tex = unsafe { *out };
         if !tex.is_null() {
-            count_event(&EV_TEX, &format!("create-texture {width}x{height}"), 3);
+            count_event(
+                &EV_TEX,
+                &format!("create-texture {width}x{height} fmt={_format:#x}"),
+                20,
+            );
             let mut st = state_lock();
             st.dims.insert(tex as usize, (width, height, _format));
             // Hook the texture vtable once (shared by all textures of this class).
@@ -621,7 +625,7 @@ extern "system" fn hook_set_texture(
     stage: u32,
     texture: *mut c_void,
 ) -> HRESULT {
-    count_event(&EV_SETTEX, "set-texture", 1);
+    count_event(&EV_SETTEX, "set-texture", 5);
     let orig = state_lock().originals.set_texture;
     if orig.is_null() {
         return -1;
@@ -636,7 +640,12 @@ extern "system" fn hook_set_texture(
 }
 
 extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
-    count_event(&EV_ENDSCENE, "end-scene", 1);
+    // Log frame progress (1st, 100th, 1000th) so we can tell whether the game
+    // is actually rendering.
+    let frames = EV_ENDSCENE.fetch_add(1, Ordering::Relaxed);
+    if frames == 0 || frames == 99 || frames == 999 {
+        append_hashlog(&format!("# end-scene #{frames}"));
+    }
     let orig = state_lock().originals.end_scene;
     if orig.is_null() {
         return -1;

@@ -1,0 +1,16 @@
+[package]
+name = "d3d9test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone crate: keep it out of the main workspace so cross-platform builds
+# are unaffected (it links d3d9 and is Windows/x86 only).
+[workspace]
+
+[[bin]]
+name = "d3d9test"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
