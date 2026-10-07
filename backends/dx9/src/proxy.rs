@@ -143,27 +143,41 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
     }
 }
 
-/// Optional hash capture for validation: appends `0xHASH|WxH|fmt` to the file
-/// named by the `TEXMOD2_HASHLOG` environment variable (set it before launch).
-fn record_hash(hash: u32, w: u32, h: u32, fmt: u32) {
-    use std::io::Write;
+/// Path of the optional diagnostic log, from `TEXMOD2_HASHLOG`, else
+/// `%TEMP%\texmod2_hashes.txt`.
+fn hashlog_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
-    let Some(path) = PATH.get_or_init(|| {
+    PATH.get_or_init(|| {
         std::env::var("TEXMOD2_HASHLOG").ok().or_else(|| {
             std::env::var("TEMP")
                 .ok()
                 .map(|t| format!("{t}\\texmod2_hashes.txt"))
         })
-    }) else {
-        return;
-    };
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(f, "0x{hash:08X}|{w}x{h}|{fmt:#010X}");
+    })
+    .as_deref()
+}
+
+fn append_hashlog(line: &str) {
+    use std::io::Write;
+    if let Some(path) = hashlog_path() {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
     }
+}
+
+/// Record a computed texture hash for validation: `0xHASH|WxH|fmt`.
+fn record_hash(hash: u32, w: u32, h: u32, fmt: u32) {
+    append_hashlog(&format!("0x{hash:08X}|{w}x{h}|{fmt:#010X}"));
+}
+
+/// Record a lifecycle event (e.g. that the proxy loaded into the game).
+fn record_event(tag: &str) {
+    append_hashlog(&format!("# {tag}"));
 }
 
 /// Enable/disable the in-game overlay.
@@ -232,6 +246,7 @@ fn current_status() -> String {
 #[export_name = "Direct3DCreate9"]
 #[allow(non_snake_case)]
 pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
+    record_event("loaded: Direct3DCreate9");
     crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9\0");
     if create.is_null() {
@@ -249,6 +264,7 @@ pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
 #[export_name = "Direct3DCreate9Ex"]
 #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn Direct3DCreate9Ex(sdk_version: u32, out: *mut *mut c_void) -> HRESULT {
+    record_event("loaded: Direct3DCreate9Ex");
     crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9Ex\0");
     if create.is_null() {
