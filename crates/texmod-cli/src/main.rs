@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use texmod_core::def;
-use texmod_core::hash::{format_hash, quick_checksum};
+use texmod_core::hash::{format_hash, texmod_checksum};
 use texmod_core::texture;
 use texmod_core::tpf;
 
@@ -62,7 +62,7 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
 fn cmd_hash(args: &[String]) -> Result<(), String> {
     let path = args.first().ok_or("usage: texmod2 hash <file>")?;
     let data = read(path)?;
-    println!("{}", format_hash(quick_checksum(&data)));
+    println!("{}", format_hash(texmod_checksum(&data)));
     Ok(())
 }
 

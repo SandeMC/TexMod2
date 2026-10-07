@@ -22,6 +22,32 @@ extern "system" {
     pub fn GetSystemDirectoryA(buf: *mut u8, size: UINT) -> UINT;
     pub fn VirtualProtect(addr: *mut c_void, size: usize, new: DWORD, old: *mut DWORD) -> i32;
     pub fn GetModuleFileNameA(module: *mut c_void, buf: *mut u8, size: UINT) -> UINT;
+    pub fn GetModuleHandleExA(flags: DWORD, name: *const u8, out: *mut *mut c_void) -> i32;
+}
+
+/// Name of the module that owns `addr`, for diagnosing which module overwrote a
+/// hook. Empty when it cannot be resolved.
+pub fn module_for_address(addr: *mut c_void) -> String {
+    const FROM_ADDRESS: DWORD = 0x0000_0004;
+    const UNCHANGED_REFCOUNT: DWORD = 0x0000_0002;
+    let mut hmod: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `addr` is a code pointer and `hmod` is a valid out-slot.
+    let ok = unsafe {
+        GetModuleHandleExA(
+            FROM_ADDRESS | UNCHANGED_REFCOUNT,
+            addr as *const u8,
+            &mut hmod,
+        )
+    };
+    if ok == 0 || hmod.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u8; 260];
+    let n = unsafe { GetModuleFileNameA(hmod, buf.as_mut_ptr(), 260) };
+    if n == 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
 }
 
 /// Full path to the real system `d3d9.dll` (never our own proxy).

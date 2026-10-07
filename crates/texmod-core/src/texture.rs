@@ -45,6 +45,65 @@ impl DdsFormat {
             _ => [0, 0, 0, 0],
         }
     }
+
+    /// Bits per pixel TexMod uses to size the hashed surface for this format.
+    ///
+    /// Mirrors `GetBitsFromFormat` from the uMod source, which lists no
+    /// ATI1/ATI2 case and defaults unlisted compressed formats to 4 bpp.
+    pub fn bits_per_pixel(&self) -> u32 {
+        match self {
+            DdsFormat::Bc1 => 4,
+            DdsFormat::Bc2 | DdsFormat::Bc3 => 8,
+            DdsFormat::Bc4 | DdsFormat::Bc5 => 4,
+            DdsFormat::Rgb32 => 32,
+            DdsFormat::Unknown(_) => 4,
+        }
+    }
+}
+
+const fn four_cc(tag: [u8; 4]) -> u32 {
+    tag[0] as u32 | (tag[1] as u32) << 8 | (tag[2] as u32) << 16 | (tag[3] as u32) << 24
+}
+
+/// Bits per pixel TexMod's format table assigns to a `D3DFORMAT` value.
+///
+/// This reproduces `GetBitsFromFormat` from the uMod source (which credits RS,
+/// the author of TexMod), including its `default: 4` for unlisted and
+/// compressed formats. TexMod sizes the hash input as
+/// `bits * width * height / 8`; see [`crate::hash::texmod_hash_len`].
+pub fn d3dformat_bits_per_pixel(format: u32) -> u32 {
+    match format {
+        118 => 1, // D3DFMT_A1
+        // 8-bit (includes D3DFMT_FORCE_DWORD, as in the reference table)
+        27 | 28 | 40 | 41 | 50 | 52 | 85 | 0x7fff_ffff => 8,
+        // 16-bit
+        23 | 24 | 25 | 26 | 29 | 30 | 51 | 60 | 61 | 70 | 73 | 80 | 81 | 101 | 111 | 117 => 16,
+        // 24-bit
+        20 => 24,
+        // 32-bit
+        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 67 | 71 | 75 | 77 | 79 | 82 | 83 | 84
+        | 102 | 112 | 114 => 32,
+        // 64-bit
+        36 | 110 | 113 | 115 => 64,
+        // 128-bit
+        116 => 128,
+        f if f == four_cc(*b"UYVY")
+            || f == four_cc(*b"YUY2")
+            || f == four_cc(*b"RGBG")
+            || f == four_cc(*b"GRGB") =>
+        {
+            16
+        }
+        f if f == four_cc(*b"DXT2")
+            || f == four_cc(*b"DXT3")
+            || f == four_cc(*b"DXT4")
+            || f == four_cc(*b"DXT5") =>
+        {
+            8
+        }
+        // DXT1, ATI1/ATI2, and every unlisted/compressed format.
+        _ => 4,
+    }
 }
 
 /// Wrap raw surface bytes (first mip only) in a DDS container.

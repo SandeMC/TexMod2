@@ -36,3 +36,6 @@
   `0xA4` each. Trailing zero bytes trimmed after de-XOR.
 - TPF body is a ZIP archive whose entries are ZipCrypto-encrypted with a fixed 42-byte password.
 - Definition format: `0xCHECKSUM|path/to/texture.ext`.
+- Texture checksum: reflected CRC-32 (poly `0xEDB88320`, init `0xFFFFFFFF`, **no final XOR**;
+  i.e. `!crc32fast::hash`) over `BitsPerPixel(format) * width * height / 8` bytes from the start
+  of the locked level-0 surface, ignoring pitch (see `docs/re/hash.md`).

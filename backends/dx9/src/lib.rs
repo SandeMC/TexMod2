@@ -34,13 +34,10 @@ pub fn backend_disabled() -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn hashing_matches_core() {
-        // The proxy hashes uploaded texture bytes with the core checksum; make
-        // sure the two stay in sync.
-        let data: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
-        assert_eq!(
-            texmod_core::hash::quick_checksum(&data),
-            texmod_core::hash::quick_checksum(&data)
-        );
+    fn hashing_uses_core_checksum() {
+        // The proxy hashes uploaded texture bytes with the core checksum; check
+        // it against a known TexMod vector (all-zero 256x2 A8R8G8B8 surface).
+        let data = [0u8; 2048];
+        assert_eq!(texmod_core::hash::texmod_checksum(&data), 0x0E17_4561);
     }
 }

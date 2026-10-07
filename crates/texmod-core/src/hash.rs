@@ -1,45 +1,33 @@
-//! Texture hashing.
+//! Texture hashing (TexMod-compatible).
 //!
-//! Original TexMod identifies a texture by a 32-bit hash of its surface data
-//! (referred to by the community as a "CRC32", but actually a custom rolling
-//! checksum). The exact byte length handed to the function and the byte source
-//! (create-time data vs. locked surface) still need to be confirmed against the
-//! binaries; `quick_checksum` implements the recovered algorithm verbatim and is
-//! the single choke point to update once confirmed. See `docs/re/hash.md`.
+//! TexMod identifies a texture by a 32-bit checksum of its surface bytes. The
+//! uMod author credits TexMod's author (RS) with the algorithm: a reflected
+//! CRC-32 using polynomial `0xEDB88320`, initial value `0xFFFFFFFF`, and **no
+//! final inversion** (standard zlib/IEEE CRC-32 finishes by XOR-ing the result
+//! with `0xFFFFFFFF`). `texmod_checksum` therefore equals `!crc32fast::hash`.
+//!
+//! The number of bytes TexMod feeds the checksum is
+//! `BitsPerPixel(format) * width * height / 8`, read from the start of the
+//! level-0 `LockRect` buffer with the pitch ignored. This reproduces TexMod's
+//! behavior exactly, including its failure to account for row padding; see
+//! `docs/re/hash.md`. Callers must pass exactly that many bytes.
 
-/// The recovered TexMod checksum, applied over 32-bit little-endian words.
+/// TexMod's texture checksum over `data`.
 ///
-/// ```c
-/// DWORD QuickChecksum(DWORD *pData, int size) {
-///   if (!pData) return 0;
-///   DWORD sum = *pData;
-///   for (int i = 1; i < (size / 4); i++) {
-///     DWORD tmp = pData[i];
-///     tmp = (DWORD)(sum >> 29) + tmp;
-///     tmp = (DWORD)(sum >> 17) + tmp;
-///     sum = (DWORD)(sum << 3) ^ tmp;
-///   }
-///   return sum;
-/// }
-/// ```
+/// Reflected CRC-32 (`0xEDB88320`, init `0xFFFFFFFF`) without the final XOR, so
+/// it is the bitwise complement of the standard (zlib/IEEE) CRC-32.
+pub fn texmod_checksum(data: &[u8]) -> u32 {
+    !crc32fast::hash(data)
+}
+
+/// Number of surface bytes TexMod hashes for a level-0 texture.
 ///
-/// `data.len()` is used as the `size` byte count. Callers that need a different
-/// effective length (e.g. `width * height` of a smaller region) must pass a
-/// slice of that length.
-pub fn quick_checksum(data: &[u8]) -> u32 {
-    let words = data.len() / 4;
-    if words == 0 {
-        return 0;
-    }
-    let mut sum = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-    for i in 1..words {
-        let o = i * 4;
-        let mut tmp = u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
-        tmp = tmp.wrapping_add(sum >> 29);
-        tmp = tmp.wrapping_add(sum >> 17);
-        sum = (sum << 3) ^ tmp;
-    }
-    sum
+/// `bits_per_pixel` is the value from TexMod's format table (see
+/// `texture::d3dformat_bits_per_pixel`); this mirrors `BitsPerPixel * W * H / 8`
+/// from the uMod source, which does **not** account for pitch padding.
+pub fn texmod_hash_len(bits_per_pixel: u32, width: u32, height: u32) -> usize {
+    let bytes = bits_per_pixel as u64 * width as u64 * height as u64 / 8;
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 /// Parse a hash as it appears in `.def`/`.log` lines or `*_0xHASH.ext` names.
@@ -68,14 +56,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_is_zero() {
-        assert_eq!(quick_checksum(&[]), 0);
-        assert_eq!(quick_checksum(&[1, 2, 3]), 0); // < 1 word
+    fn matches_known_crc32_vectors() {
+        // Standard IEEE CRC-32 of "123456789" is 0xCBF43926; TexMod omits the
+        // final XOR, so its value is the complement.
+        assert_eq!(texmod_checksum(b"123456789"), 0xCBF4_3926 ^ 0xFFFF_FFFF);
+        // Empty input: CRC32 of nothing is 0, so TexMod's value is all ones.
+        assert_eq!(texmod_checksum(&[]), 0xFFFF_FFFF);
     }
 
     #[test]
-    fn single_word_is_itself() {
-        assert_eq!(quick_checksum(&[0xEF, 0xBE, 0xAD, 0xDE]), 0xDEADBEEF);
+    fn all_zero_2048_matches_real_texmod_dump() {
+        // SPEED2.EXE_0x0E174561.dds is a 256x2 32-bit all-zero texture; TexMod
+        // named it with this hash. QuickChecksum gives 0 here and was wrong.
+        assert_eq!(texmod_checksum(&[0u8; 2048]), 0x0E17_4561);
+    }
+
+    #[test]
+    fn hash_len_uses_bits_per_pixel() {
+        assert_eq!(texmod_hash_len(4, 256, 256), 32768); // DXT1
+        assert_eq!(texmod_hash_len(8, 256, 256), 65536); // DXT3/DXT5
+        assert_eq!(texmod_hash_len(32, 256, 2), 2048); // A8R8G8B8
     }
 
     #[test]
@@ -83,8 +83,8 @@ mod tests {
         let a = [0u8; 64];
         let mut b = [0u8; 64];
         b[0] = 1;
-        assert_eq!(quick_checksum(&a), quick_checksum(&a));
-        assert_ne!(quick_checksum(&a), quick_checksum(&b));
+        assert_eq!(texmod_checksum(&a), texmod_checksum(&a));
+        assert_ne!(texmod_checksum(&a), texmod_checksum(&b));
     }
 
     #[test]

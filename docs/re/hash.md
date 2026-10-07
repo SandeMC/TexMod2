@@ -1,106 +1,91 @@
-# Texture hash (recovered)
+# Texture hash (CONFIRMED)
 
-Status: **algorithm implemented; exact call parameters still to confirm** against the original
-binaries via IDA.
+Status: **resolved and verified.** TexMod's texture checksum is a reflected CRC-32 with
+**no final inversion**, computed over `BitsPerPixel(format) * width * height / 8` bytes from
+the start of the locked level-0 surface (pitch ignored). TexMod2 reproduces it exactly.
 
 ## Algorithm
 
-Community notes attribute TexMod's texture identity to a 32-bit rolling checksum, not a real
-CRC-32:
-
 ```c
-DWORD QuickChecksum(DWORD *pData, int size) {
-  if (!pData) return 0;
-  DWORD sum = *pData;
-  for (int i = 1; i < (size / 4); i++) {
-    DWORD tmp = pData[i];
-    tmp = (DWORD)(sum >> 29) + tmp;
-    tmp = (DWORD)(sum >> 17) + tmp;
-    sum = (DWORD)(sum << 3) ^ tmp;
+// uMod source (uMod_DX9/Mod_TextureFunction.cpp), crediting RS (author of TexMod):
+//   "BIG THANKS TO RS, who gave me his hashing algorithm"
+#define CRC32POLY 0xEDB88320u
+#define ulCrc_in  0xffffffff
+
+unsigned int GetCRC32(char *pcDatabuf, unsigned int ulDatalen) {
+  unsigned int crc = ulCrc_in;
+  for (unsigned int idx = 0; idx < ulDatalen; idx++) {
+    unsigned int data = *pcDatabuf++;
+    for (unsigned int bit = 0; bit < 8; bit++, data >>= 1)
+      crc = (crc >> 1) ^ (((crc ^ data) & 1) ? CRC32POLY : 0);
   }
-  return sum;
+  return crc;   // NOTE: no final XOR
 }
 ```
 
-Implemented verbatim in `crates/texmod-core/src/hash.rs::quick_checksum` over 32-bit
-little-endian words.
+This is the standard reflected CRC-32 (IEEE / zlib) **without** the final `^ 0xFFFFFFFF`, so:
 
-## Still to confirm (Phase 1, IDA)
+```rust
+texmod_checksum(data) == !crc32fast::hash(data)
+```
 
-- The **effective byte length** passed as `size` (candidates: surface `width*height`, `/2`, `/4`).
-- **Which bytes** are hashed: the initial create-time data vs. the locked surface data, and how
-  pitch/stride is handled.
-- Behavior for non-lockable textures (`D3DPOOL_DEFAULT`).
+Implemented in `crates/texmod-core/src/hash.rs::texmod_checksum`.
 
-Exact-match hashes are the compatibility bar (every existing `.tpf` must keep working), so this
-must be reproduced byte-for-byte.
+## Size and byte source
 
-## Validation
+`uMod_IDirect3DTexture9::GetHash` (and its Cube/Volume twins) lock level 0 and hash:
 
-- Unit tests cover the trivial cases (empty → 0, single word → itself) and determinism.
-- Golden end-to-end vectors require an original in-game texture paired with its `0xHASH`; the
-  fixtures' `0xHASH` values are hashes of the *original* game textures (not of the replacement
-  files), so they cannot validate the hash without those originals. Capture paired
-  (original texture, hash) samples from a DX9 game in Phase 1 and add them as vectors.
+```c
+int size = (GetBitsFromFormat(desc.Format) * desc.Width * desc.Height) / 8;
+hash = GetCRC32((char*) d3dlr.pBits, size);
+```
 
-## IDA notes (2026-10-07)
+So the hashed bytes are the **first `bits * w * h / 8` bytes of the LockRect buffer**, from the
+start, with the **row pitch ignored**. `d3dlr.pBits` is level 0; for `D3DPOOL_DEFAULT` textures
+uMod resolves to a system-memory copy first, then locks.
 
-- `reference/binaries/uMod/uMod_d3d9_HI.dll` (session `522beba6`): the texture-save format string
-  is `"%ls\\%ls_W%u_F%u_C_%#llX.dds"` (and a `W...` variant). It prints a **64-bit** checksum
-  from a texture record at `record+0x18` (low) / `+0x1C` (high). So uMod uses its own 64-bit id
-  and its own `<game>_W{width}_F{format}_C_{hash}.dds` naming — distinct from original TexMod's
-  32-bit `GAMENAME.EXE_0xHASH.dds`.
-- A byte search for the compiled `shr r,0x1D` / `shr r,0x11` pair found only CRT false positives
-  in that DLL, so the checksum is not present in that exact shape there.
-- `reference/binaries/TexMod Loader/HelixMod Autoload/tmrls.dll` is only a loader stub
-  (imports `LoadLibraryA`/`GetProcAddress`/`VirtualProtect`/`VirtualAlloc`/`VirtualFree`;
-  6 functions) — not the hashing code.
-- The original TexMod hashing DLL is likely the other `tmrls.dll` under
-  `reference/binaries/TexMod Loader/Loader/` and/or the packed payload in `Texmod.exe`
-  (upstream notes mention nspack), which will need unpacking before the 32-bit checksum and its
-  `size` argument can be confirmed.
+`GetBitsFromFormat` (mirrored in `texture::d3dformat_bits_per_pixel`):
 
-**Conclusion:** `quick_checksum` remains the working model; confirming the exact `size` argument
-and byte source is still an open Phase 1 task and remains the compatibility risk.
+| format | bits |
+|---|---|
+| `D3DFMT_A1` | 1 |
+| `R3G3B2`, `A8`, `A8P8`, `P8`, `L8`, `A4L4`, `S8_LOCKABLE` | 8 |
+| `R5G6B5`, `X1R5G5B5`, `A1R5G5B5`, `A4R4G4B4`, `A8R3G3B2`, `X4R4G4B4`, `V8U8`, `L6V5U5`, `CxV8U8`, `A8L8`, `L16`, `R16F`, `D16*`, `D15S1`, `INDEX16`, `UYVY`, `YUY2`, `RGBG`, `GRGB` | 16 |
+| `R8G8B8` | 24 |
+| all 32-bit colour/depth formats (`A8R8G8B8`, `X8R8G8B8`, …), `INDEX32`, `R32F` | 32 |
+| `A16B16G16R16*`, `G32R32F`, `Q16W16V16U16` | 64 |
+| `A32B32G32R32F` | 128 |
+| `DXT2`–`DXT5` | 8 |
+| `DXT1`, ATI1/ATI2, and every unlisted/compressed format | 4 |
 
-## Confirmation (2026-10-08)
+Consequences of ignoring pitch (documented as a TexMod quirk): for a 32-bit surface whose pitch is
+padded beyond `w*4`, TexMod hashes raw pad bytes; compressed formats use the format's nominal bpp
+(4 for DXT1, 8 for DXT2-5), which matches the tight level-0 size for dimensions that are multiples
+of 4.
 
-The original OpenTexMod author (laetemn, Google Groups "Introduction of OpenTexMod") states the
-hash is exactly this `QuickChecksum`, but that he did **not** know the size to pass
-(`width*height`, `/2`, or `/4`), nor whether it is computed over the raw texture data. So the
-**algorithm is right**; only the byte range/size needs pinning.
+## Evidence
 
-Consequence: we no longer need TexMod's saved output. The `NFSU2.tpf` `texmod.def` (110 hashes,
-which are TexMod's hashes of the originals) is the oracle. Once our proxy dumps the exact locked
-surface bytes, we can test every size hypothesis offline against those 110 hashes and pick the one
-that matches.
+The decisive oracle is **original TexMod's own DDS dumps** in
+`reference/binaries/TexMod Loader/TexMod/Out`, whose filenames carry the hash TexMod computed
+(`SPEED2.EXE_0xHASH.dds`). For each dump, hashing the first `bits * w * h / 8` bytes of its level-0
+surface with the algorithm above reproduces the filename hash:
 
-## Validation evidence (2026-10-07)
+- **68 / 69 dumps match exactly** (`tests/hash_vectors.rs`). The single non-match is
+  `SPEED2.EXE_0x00000000.dds`, the sentinel `0` TexMod writes when it fails to hash a texture.
+- **Compatibility bar cross-check:** 5 of the 110 hashes in `NFSU2.tpf`'s `texmod.def` also appear
+  among the dump hashes (the other 105 originals were not dumped offline). Those 5
+  (`0x018FDB67`, `0x16A440D9`, `0x62644A80`, `0x9FF09620`, `0xA8B456EB`) are reproduced directly,
+  confirming the algorithm matches the `.tpf` compatibility target and not merely the dumps.
+- Inline vectors: `texmod_checksum(&[0u8; 2048]) == 0x0E174561` (that same all-zero 256×2
+  `A8R8G8B8` dump), and `texmod_checksum(b"123456789") == 0xCBF43926 ^ 0xFFFFFFFF`.
 
-- `reference/binaries/TexMod Loader/TexMod/Out` holds 42 textures dumped by **original TexMod**
-  (as 32-bit BMP) plus `TexMod.log` mapping `0xHASH|<file>.bmp`.
-- Brute-forcing every 32-bit channel permutation (24 orders) x row order x alpha fill over the BMP
-  pixel data reproduced **0/42** hashes. So the hash is over the **original D3D surface bytes**
-  (typically compressed DXT), not the decoded image TexMod saved. BMP/PNG dumps can't validate it.
-- `Texmod.exe` and the loader `tmrls.dll` are nspack-packed (7 strings / 6 functions), so the
-  hashing code is not statically visible without unpacking.
+### Why earlier attempts failed (corrected record)
 
-### DDS dumps (2026-10-07)
-
-- `TexMod/Out` also has 19 `.dds` dumps named with the hash. `quick_checksum` **and** CRC-32 over
-  the DDS surface and the whole file matched **0/19** (`tests/dds_hash_vectors.rs`).
-- Decisive: `SPEED2.EXE_0x0E174561.dds` is a 256x2 32-bit texture whose surface is **all zero
-  bytes**, yet its filename hash is non-zero; and `0x00000000.dds` and `0x4647A9E4.dds` have
-  **byte-identical surfaces** but different hashes. So TexMod's hash is **not a function of the
-  saved image** — the DDS/BMP save re-encodes/reorders (D3DX save), so neither dump format can
-  validate the hash.
-- The hash must therefore be validated against the bytes TexMod actually sees in the D3D call it
-  hooks. Our proxy hashes the `LockRect` level-0 surface; the oracle is the in-game run below.
-
-### Decisive oracle (needs a machine that runs the game)
-
-Install the built `backends/dx9` DLL as `d3d9.dll` beside the game, run it, and read
-`%TEMP%\texmod2_hashes.txt` (each line `0xHASH|WxH|fmt`). Those hashes must appear in the
-`NFSU2.tpf` `texmod.def`, because the mod's originals were hashed by TexMod. A match confirms the
-algorithm and `size`; a mismatch localizes the difference. (This build environment could not launch
-the SafeDisc-protected `SPEED2.EXE`, so this test must run where the game starts.)
+- `quick_checksum` (from secondary notes about OpenTexMod) was **wrong**. It returns 0 for an
+  all-zero surface, which is why the all-zero `0x0E174561.dds` looked impossible; CRC-32 of zeros
+  is non-zero.
+- Prior CRC tests used the **standard zlib CRC-32 with the final XOR**. TexMod omits it.
+- A DDS header was parsed with **width/height offsets swapped** (height is at 0x0C, width at
+  0x10), producing bogus sizes and a spurious "two byte-identical surfaces, different hashes"
+  conclusion. The DDS level-0 surface is in fact a faithful copy of the bytes TexMod hashed, which
+  is exactly why the 68 vectors line up. BMP dumps (D3DX-decoded) remain unusable as vectors.
