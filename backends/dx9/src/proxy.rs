@@ -143,16 +143,28 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
     }
 }
 
-/// Path of the optional diagnostic log, from `TEXMOD2_HASHLOG`, else
-/// `%TEMP%\texmod2_hashes.txt`.
+/// Directory of the running executable (the game folder), used as the default
+/// home for diagnostic output so it lands somewhere writable.
+fn game_dir() -> Option<String> {
+    let mut buf = [0u8; 260];
+    let n = unsafe { win32::GetModuleFileNameA(std::ptr::null_mut(), buf.as_mut_ptr(), 260) };
+    if n == 0 {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+    std::path::Path::new(&path)
+        .parent()
+        .map(|p| p.display().to_string())
+}
+
+/// Path of the optional diagnostic log: `TEXMOD2_HASHLOG`, else
+/// `<game dir>\texmod2_hashes.txt`.
 fn hashlog_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| {
-        std::env::var("TEXMOD2_HASHLOG").ok().or_else(|| {
-            std::env::var("TEMP")
-                .ok()
-                .map(|t| format!("{t}\\texmod2_hashes.txt"))
-        })
+        std::env::var("TEXMOD2_HASHLOG")
+            .ok()
+            .or_else(|| game_dir().map(|d| format!("{d}\\texmod2_hashes.txt")))
     })
     .as_deref()
 }
@@ -180,6 +192,23 @@ fn record_event(tag: &str) {
     append_hashlog(&format!("# {tag}"));
 }
 
+/// Dump the exact bytes we hashed (level-0 LockRect surface) so they can be
+/// paired with original TexMod's hashes on the same screen. Enabled by
+/// `TEXMOD2_SURFACEDIR`, else `<game dir>\texmod2_surfaces`.
+fn dump_surface(hash: u32, w: u32, h: u32, fmt: u32, data: &[u8]) {
+    static DIR: OnceLock<Option<String>> = OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| {
+        std::env::var("TEXMOD2_SURFACEDIR")
+            .ok()
+            .or_else(|| game_dir().map(|d| format!("{d}\\texmod2_surfaces")))
+    }) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let path = format!("{dir}\\{hash:08X}_{w}x{h}_{fmt:08X}.bin");
+    let _ = std::fs::write(path, data);
+}
+
 /// Enable/disable the in-game overlay.
 pub fn set_osd(enabled: bool) {
     if let Ok(mut st) = state().lock() {
@@ -194,6 +223,20 @@ pub fn set_logging(enabled: bool, save_all: bool, out_dir: String) {
         st.log_save_all = save_all;
         st.log_out_dir = out_dir;
     }
+}
+
+/// True for the DXT/BC fourcc formats (surface rows are 4-pixel blocks).
+fn is_block_compressed(fmt: u32) -> bool {
+    matches!(
+        fmt,
+        0x3154_5844 // DXT1
+            | 0x3254_5844 // DXT2
+            | 0x3354_5844 // DXT3
+            | 0x3454_5844 // DXT4
+            | 0x3554_5844 // DXT5
+            | 0x3149_5441 // ATI1
+            | 0x3249_5441 // ATI2
+    )
 }
 
 /// Map a D3DFORMAT value to a DDS format we can write.
@@ -470,11 +513,18 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
         if let Some(rec) = rec {
             let dims = state_lock().dims.get(&(this as usize)).copied();
             if let Some((w, h, fmt)) = dims {
-                let len = rec.pitch as usize * h as usize;
+                // For block-compressed formats the surface is in 4x4 blocks.
+                let rows = if is_block_compressed(fmt) {
+                    h.div_ceil(4)
+                } else {
+                    h
+                };
+                let len = rec.pitch as usize * rows as usize;
                 if rec.bits != 0 && len > 0 && w > 0 && h > 0 {
                     let src = unsafe { std::slice::from_raw_parts(rec.bits as *const u8, len) };
                     let hash = quick_checksum(src);
                     record_hash(hash, w, h, fmt);
+                    dump_surface(hash, w, h, fmt, src);
                     let mut st = state_lock();
                     st.hashes.insert(this as usize, hash);
                     st.uploads.insert(this as usize, src.to_vec());

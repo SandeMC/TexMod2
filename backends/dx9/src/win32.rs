@@ -21,6 +21,7 @@ extern "system" {
     pub fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     pub fn GetSystemDirectoryA(buf: *mut u8, size: UINT) -> UINT;
     pub fn VirtualProtect(addr: *mut c_void, size: usize, new: DWORD, old: *mut DWORD) -> i32;
+    pub fn GetModuleFileNameA(module: *mut c_void, buf: *mut u8, size: UINT) -> UINT;
 }
 
 /// Full path to the real system `d3d9.dll` (never our own proxy).
