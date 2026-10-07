@@ -51,6 +51,8 @@ mod app {
         filter_drawn: bool,
         translucent: bool,
         replace_overlay: bool,
+        /// Log key virtual-key code (0 = Enter).
+        log_key: u32,
         // Build options
         def_path: String,
         build_comment: String,
@@ -75,6 +77,7 @@ mod app {
                 filter_drawn: false,
                 translucent: false,
                 replace_overlay: true,
+                log_key: 0,
                 def_path: String::new(),
                 build_comment: String::new(),
                 build_out: String::new(),
@@ -159,7 +162,7 @@ mod app {
                     save_all: self.save_all,
                     output_dir: self.out_dir.clone(),
                     format: self.format.clone(),
-                    log_key: 0,
+                    log_key: self.log_key,
                 });
                 s.broadcast(ServerMessage::SetFlags {
                     filter_drawn: self.filter_drawn,
@@ -335,6 +338,10 @@ mod app {
             ui.checkbox(&mut self.filter_drawn, "Filter to drawn textures (*)");
             ui.checkbox(&mut self.translucent, "Translucent overlay");
             ui.checkbox(&mut self.replace_overlay, "Replace-texture overlay");
+            ui.horizontal(|ui| {
+                ui.label("Log key (VK code, 0 = Enter):");
+                ui.add(egui::DragValue::new(&mut self.log_key).range(0..=255));
+            });
             ui.separator();
             ui.label("In-game keys: numpad +/- select, * filter, / reset, , reload.");
             if ui.button("Apply logging settings").clicked() {
