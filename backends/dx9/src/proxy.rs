@@ -22,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::quick_checksum;
 use texmod_core::protocol::Replacement;
+use texmod_core::texture::DdsFormat;
 
 use crate::win32::{self, DWORD, HRESULT, S_OK, UINT};
 
@@ -64,8 +65,8 @@ struct LockRec {
 struct State {
     device: *mut c_void,
     originals: Originals,
-    /// texture pointer -> (width, height)
-    dims: HashMap<usize, (u32, u32)>,
+    /// texture pointer -> (width, height, D3DFORMAT)
+    dims: HashMap<usize, (u32, u32, u32)>,
     /// texture pointer -> hash
     hashes: HashMap<usize, u32>,
     /// texture pointer -> captured lock (level 0)
@@ -83,6 +84,11 @@ struct State {
     font: *mut c_void,
     /// Whether the in-game overlay is enabled.
     osd: bool,
+    /// Logging state.
+    log_enabled: bool,
+    log_save_all: bool,
+    log_out_dir: String,
+    saved: std::collections::HashSet<u32>,
 }
 
 #[repr(C)]
@@ -117,6 +123,10 @@ fn state() -> &'static Mutex<State> {
             hooked_texture_vt: 0,
             font: std::ptr::null_mut(),
             osd: false,
+            log_enabled: false,
+            log_save_all: false,
+            log_out_dir: String::new(),
+            saved: std::collections::HashSet::new(),
         })
     })
 }
@@ -138,6 +148,54 @@ pub fn set_osd(enabled: bool) {
     if let Ok(mut st) = state().lock() {
         st.osd = enabled;
     }
+}
+
+/// Configure in-game texture logging.
+pub fn set_logging(enabled: bool, save_all: bool, out_dir: String) {
+    if let Ok(mut st) = state().lock() {
+        st.log_enabled = enabled;
+        st.log_save_all = save_all;
+        st.log_out_dir = out_dir;
+    }
+}
+
+/// Map a D3DFORMAT value to a DDS format we can write.
+fn d3dfmt_to_dds(fmt: u32) -> Option<DdsFormat> {
+    match fmt {
+        0x3154_5844 => Some(DdsFormat::Bc1),               // 'DXT1'
+        0x3254_5844 | 0x3354_5844 => Some(DdsFormat::Bc2), // 'DXT2'/'DXT3'
+        0x3454_5844 | 0x3554_5844 => Some(DdsFormat::Bc3), // 'DXT4'/'DXT5'
+        0x3149_5441 => Some(DdsFormat::Bc4),               // 'ATI1'
+        0x3249_5441 => Some(DdsFormat::Bc5),               // 'ATI2'
+        21 | 22 => Some(DdsFormat::Rgb32),                 // A8R8G8B8 / X8R8G8B8
+        _ => None,
+    }
+}
+
+/// Write a captured surface as a DDS and append a `texmod.log` line.
+fn save_texture(dir: &str, hash: u32, w: u32, h: u32, fmt: DdsFormat, data: &[u8]) -> bool {
+    use std::io::Write;
+    use std::path::Path;
+    if dir.is_empty() {
+        return false;
+    }
+    let name = format!("0x{hash:08X}.dds");
+    let path = Path::new(dir).join(&name);
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let dds = texmod_core::texture::wrap_dds(w, h, fmt, 1, data);
+    if std::fs::write(&path, &dds).is_err() {
+        return false;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(dir).join("texmod.log"))
+    {
+        let _ = writeln!(f, "0x{hash:08X}|{name}");
+    }
+    true
 }
 
 fn current_status() -> String {
@@ -317,7 +375,7 @@ extern "system" fn hook_create_texture(
         let tex = unsafe { *out };
         if !tex.is_null() {
             let mut st = state_lock();
-            st.dims.insert(tex as usize, (width, height));
+            st.dims.insert(tex as usize, (width, height, _format));
             // Hook the texture vtable once (shared by all textures of this class).
             let tvt = unsafe { win32::vtable_of(tex) };
             if st.hooked_texture_vt != tvt as usize {
@@ -370,7 +428,8 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
         // Copy the uploaded bytes before handing control back.
         let rec = state_lock().locks.remove(&(this as usize));
         if let Some(rec) = rec {
-            if let Some(&(w, h)) = state_lock().dims.get(&(this as usize)) {
+            let dims = state_lock().dims.get(&(this as usize)).copied();
+            if let Some((w, h, fmt)) = dims {
                 let len = rec.pitch as usize * h as usize;
                 if rec.bits != 0 && len > 0 && w > 0 && h > 0 {
                     let src = unsafe { std::slice::from_raw_parts(rec.bits as *const u8, len) };
@@ -378,6 +437,14 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                     let mut st = state_lock();
                     st.hashes.insert(this as usize, hash);
                     st.uploads.insert(this as usize, src.to_vec());
+                    if st.log_enabled && st.log_save_all && !st.saved.contains(&hash) {
+                        if let Some(df) = d3dfmt_to_dds(fmt) {
+                            let out = st.log_out_dir.clone();
+                            if save_texture(&out, hash, w, h, df, src) {
+                                st.saved.insert(hash);
+                            }
+                        }
+                    }
                 }
             }
         }

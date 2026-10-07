@@ -33,6 +33,75 @@ impl DdsFormat {
             DdsFormat::Unknown(fc) => format!("FourCC {:?}", String::from_utf8_lossy(fc)),
         }
     }
+
+    /// FourCC tag for block-compressed formats (`[0;4]` otherwise).
+    pub fn fourcc(&self) -> [u8; 4] {
+        match self {
+            DdsFormat::Bc1 => *b"DXT1",
+            DdsFormat::Bc2 => *b"DXT3",
+            DdsFormat::Bc3 => *b"DXT5",
+            DdsFormat::Bc4 => *b"ATI1",
+            DdsFormat::Bc5 => *b"ATI2",
+            _ => [0, 0, 0, 0],
+        }
+    }
+}
+
+/// Wrap raw surface bytes (first mip only) in a DDS container.
+pub fn wrap_dds(
+    width: u32,
+    height: u32,
+    format: DdsFormat,
+    mip_count: u32,
+    data: &[u8],
+) -> Vec<u8> {
+    let compressed = matches!(
+        format,
+        DdsFormat::Bc1 | DdsFormat::Bc2 | DdsFormat::Bc3 | DdsFormat::Bc4 | DdsFormat::Bc5
+    );
+    let mut h = vec![0u8; 128];
+    h[0..4].copy_from_slice(b"DDS ");
+    h[4..8].copy_from_slice(&124u32.to_le_bytes());
+
+    let mut flags: u32 = 0x1 | 0x2 | 0x4 | 0x1000; // CAPS|HEIGHT|WIDTH|PIXELFORMAT
+    if mip_count > 1 {
+        flags |= 0x20000; // MIPMAPCOUNT
+    }
+    if compressed {
+        flags |= 0x80000; // LINEARSIZE
+    } else {
+        flags |= 0x8; // PITCH
+    }
+    h[8..12].copy_from_slice(&flags.to_le_bytes());
+    h[12..16].copy_from_slice(&height.to_le_bytes());
+    h[16..20].copy_from_slice(&width.to_le_bytes());
+    let linear = if compressed {
+        let bs: u32 = match format {
+            DdsFormat::Bc1 | DdsFormat::Bc4 => 8,
+            _ => 16,
+        };
+        width.div_ceil(4) * height.div_ceil(4) * bs
+    } else {
+        width * 4
+    };
+    h[20..24].copy_from_slice(&linear.to_le_bytes());
+    h[28..32].copy_from_slice(&mip_count.max(1).to_le_bytes());
+
+    h[76..80].copy_from_slice(&32u32.to_le_bytes());
+    if compressed {
+        h[80..84].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        h[84..88].copy_from_slice(&format.fourcc());
+    } else {
+        h[80..84].copy_from_slice(&(0x40u32 | 0x1u32).to_le_bytes()); // RGB|ALPHAPIXELS
+        h[88..92].copy_from_slice(&32u32.to_le_bytes());
+        h[92..96].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // R
+        h[96..100].copy_from_slice(&0x0000_FF00u32.to_le_bytes()); // G
+        h[100..104].copy_from_slice(&0x0000_00FFu32.to_le_bytes()); // B
+        h[104..108].copy_from_slice(&0xFF00_0000u32.to_le_bytes()); // A
+    }
+    h[108..112].copy_from_slice(&0x1000u32.to_le_bytes()); // DDSCAPS_TEXTURE
+    h.extend_from_slice(data);
+    h
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -331,6 +400,32 @@ mod tests {
         assert_eq!(px.len(), 4 * 4 * 4);
         // First pixel should be strongly red.
         assert!(px[0] > 200 && px[1] < 40 && px[2] < 40);
+    }
+
+    #[test]
+    fn wraps_and_reparses() {
+        // One solid-red DXT1 block wrapped, then parsed back and decoded.
+        let c: u16 = 31 << 11;
+        let mut data = Vec::new();
+        data.extend_from_slice(&c.to_le_bytes());
+        data.extend_from_slice(&c.to_le_bytes());
+        data.extend_from_slice(&[0u8; 4]);
+        let dds = wrap_dds(4, 4, DdsFormat::Bc1, 1, &data);
+        let info = parse_header(&dds).unwrap();
+        assert_eq!(info.format, DdsFormat::Bc1);
+        assert_eq!((info.width, info.height), (4, 4));
+        let px = decode_rgba8(&dds, &info).unwrap();
+        assert!(px[0] > 200 && px[1] < 40);
+    }
+
+    #[test]
+    fn wraps_uncompressed() {
+        let data = vec![0u8; 4 * 4 * 4];
+        let dds = wrap_dds(4, 4, DdsFormat::Rgb32, 1, &data);
+        let info = parse_header(&dds).unwrap();
+        assert_eq!(info.format, DdsFormat::Rgb32);
+        let px = decode_rgba8(&dds, &info).unwrap();
+        assert_eq!(px.len(), 4 * 4 * 4);
     }
 
     #[test]

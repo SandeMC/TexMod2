@@ -45,6 +45,14 @@ fn run() {
                         })) => {
                             proxy::set_osd(replace_overlay);
                         }
+                        Ok(Some(ServerMessage::SetLogging {
+                            enabled,
+                            save_all,
+                            output_dir,
+                            ..
+                        })) => {
+                            proxy::set_logging(enabled, save_all, output_dir);
+                        }
                         Ok(Some(ServerMessage::Bye)) | Ok(None) | Err(_) => break,
                         Ok(Some(_)) => {}
                     }
