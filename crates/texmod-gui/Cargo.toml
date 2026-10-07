@@ -1,0 +1,22 @@
+[package]
+name = "texmod-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "TexMod2 egui desktop application."
+
+[[bin]]
+name = "texmod2-gui"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enables the real egui/eframe application.
+gui = ["dep:eframe", "dep:egui", "dep:rfd"]
+
+[dependencies]
+texmod-core = { path = "../texmod-core" }
+eframe = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }

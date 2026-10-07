@@ -1,0 +1,64 @@
+# Texture hash (recovered)
+
+Status: **algorithm implemented; exact call parameters still to confirm** against the original
+binaries via IDA.
+
+## Algorithm
+
+Community notes attribute TexMod's texture identity to a 32-bit rolling checksum, not a real
+CRC-32:
+
+```c
+DWORD QuickChecksum(DWORD *pData, int size) {
+  if (!pData) return 0;
+  DWORD sum = *pData;
+  for (int i = 1; i < (size / 4); i++) {
+    DWORD tmp = pData[i];
+    tmp = (DWORD)(sum >> 29) + tmp;
+    tmp = (DWORD)(sum >> 17) + tmp;
+    sum = (DWORD)(sum << 3) ^ tmp;
+  }
+  return sum;
+}
+```
+
+Implemented verbatim in `crates/texmod-core/src/hash.rs::quick_checksum` over 32-bit
+little-endian words.
+
+## Still to confirm (Phase 1, IDA)
+
+- The **effective byte length** passed as `size` (candidates: surface `width*height`, `/2`, `/4`).
+- **Which bytes** are hashed: the initial create-time data vs. the locked surface data, and how
+  pitch/stride is handled.
+- Behavior for non-lockable textures (`D3DPOOL_DEFAULT`).
+
+Exact-match hashes are the compatibility bar (every existing `.tpf` must keep working), so this
+must be reproduced byte-for-byte.
+
+## Validation
+
+- Unit tests cover the trivial cases (empty → 0, single word → itself) and determinism.
+- Golden end-to-end vectors require an original in-game texture paired with its `0xHASH`; the
+  fixtures' `0xHASH` values are hashes of the *original* game textures (not of the replacement
+  files), so they cannot validate the hash without those originals. Capture paired
+  (original texture, hash) samples from a DX9 game in Phase 1 and add them as vectors.
+
+## IDA notes (2026-10-07)
+
+- `reference/binaries/uMod/uMod_d3d9_HI.dll` (session `522beba6`): the texture-save format string
+  is `"%ls\\%ls_W%u_F%u_C_%#llX.dds"` (and a `W...` variant). It prints a **64-bit** checksum
+  from a texture record at `record+0x18` (low) / `+0x1C` (high). So uMod uses its own 64-bit id
+  and its own `<game>_W{width}_F{format}_C_{hash}.dds` naming — distinct from original TexMod's
+  32-bit `GAMENAME.EXE_0xHASH.dds`.
+- A byte search for the compiled `shr r,0x1D` / `shr r,0x11` pair found only CRT false positives
+  in that DLL, so the checksum is not present in that exact shape there.
+- `reference/binaries/TexMod Loader/HelixMod Autoload/tmrls.dll` is only a loader stub
+  (imports `LoadLibraryA`/`GetProcAddress`/`VirtualProtect`/`VirtualAlloc`/`VirtualFree`;
+  6 functions) — not the hashing code.
+- The original TexMod hashing DLL is likely the other `tmrls.dll` under
+  `reference/binaries/TexMod Loader/Loader/` and/or the packed payload in `Texmod.exe`
+  (upstream notes mention nspack), which will need unpacking before the 32-bit checksum and its
+  `size` argument can be confirmed.
+
+**Conclusion:** `quick_checksum` remains the working model; confirming the exact `size` argument
+and byte source is still an open Phase 1 task and remains the compatibility risk.

@@ -1,0 +1,17 @@
+[package]
+name = "texmod-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Backend-agnostic launch/injection orchestration and IPC server for TexMod2."
+
+[dependencies]
+texmod-core = { path = "../texmod-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Enables the real Windows named-pipe transport and process launch/injection.
+winipc = []

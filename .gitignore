@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# Study-only reference material and test fixtures must never be committed or
+# shipped. See docs/re and README for the interop facts recovered into src/.
+/reference/
+/fixtures/
+
+# Editor / OS noise
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini

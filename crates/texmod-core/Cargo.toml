@@ -1,0 +1,17 @@
+[package]
+name = "texmod-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Cross-platform core for TexMod2: TPF container, definitions, hashing, textures."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+flate2 = { workspace = true }
+crc32fast = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

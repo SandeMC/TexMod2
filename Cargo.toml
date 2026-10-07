@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/texmod-core",
+    "crates/texmod-cli",
+    "crates/texmod-host",
+    "crates/texmod-gui",
+    "backends/dx9",
+]
+default-members = [
+    "crates/texmod-core",
+    "crates/texmod-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.74"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+byteorder = "1"
+flate2 = "1"
+crc32fast = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+windows = "0.58"
+eframe = "0.29"
+egui = "0.29"
+rfd = "0.15"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

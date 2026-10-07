@@ -1,0 +1,20 @@
+[package]
+name = "texmod-dx9"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Windows Direct3D 9 proxy backend for TexMod2 (d3d9.dll)."
+
+[lib]
+name = "texmod_dx9"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Enables the real d3d9.dll proxy (Windows only).
+backend = ["dep:windows"]
+
+[dependencies]
+texmod-core = { path = "../../crates/texmod-core" }
+windows = { workspace = true, optional = true }
