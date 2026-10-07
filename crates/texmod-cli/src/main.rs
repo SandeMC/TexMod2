@@ -4,6 +4,7 @@
 //!   texmod2 hash <file>
 //!   texmod2 def <def-file>
 //!   texmod2 tpf info <file.tpf>
+//!   texmod2 tpf def <file.tpf>
 //!   texmod2 tpf extract <file.tpf> <out-dir>
 //!   texmod2 tpf build <def-file> <out.tpf> [--comment "text"]
 
@@ -48,6 +49,7 @@ fn usage() -> String {
        hash <file>                          print the TexMod checksum of a file\n\
        def <def-file>                       parse and print a .def/.log\n\
        tpf info <file.tpf>                  list entries, def, and comment\n\
+       tpf def <file.tpf>                   print every texmod.def mapping\n\
        tpf extract <file.tpf> <out-dir>     extract entries to a directory\n\
        tpf build <def-file> <out.tpf> [--comment TEXT]\n\
        dds info <file.dds>                  print DDS header info\n\
@@ -81,10 +83,11 @@ fn cmd_def(args: &[String]) -> Result<(), String> {
 fn cmd_tpf(args: &[String]) -> Result<(), String> {
     let sub = args
         .first()
-        .ok_or("usage: texmod2 tpf <info|extract|build> ...")?;
+        .ok_or("usage: texmod2 tpf <info|def|extract|build> ...")?;
     let rest = &args[1..];
     match sub.as_str() {
         "info" => tpf_info(rest),
+        "def" => tpf_def(rest),
         "extract" => tpf_extract(rest),
         "build" => tpf_build(rest),
         other => Err(format!("unknown tpf subcommand '{other}'")),
@@ -114,6 +117,22 @@ fn tpf_info(args: &[String]) -> Result<(), String> {
         }
         Some(Err(e)) => println!("texmod.def present but invalid: {e}"),
         None => println!("no texmod.def"),
+    }
+    Ok(())
+}
+
+fn tpf_def(args: &[String]) -> Result<(), String> {
+    let path = args.first().ok_or("usage: texmod2 tpf def <file.tpf>")?;
+    let bytes = read(path)?;
+    match tpf::read_def_text(&bytes).map_err(|e| e.to_string())? {
+        Some(text) => {
+            let entries = def::parse(&text).map_err(|e| e.to_string())?;
+            for e in &entries {
+                println!("{}|{}", format_hash(e.hash), e.path);
+            }
+            println!("({} mappings)", entries.len());
+        }
+        None => println!("no texmod.def in package"),
     }
     Ok(())
 }

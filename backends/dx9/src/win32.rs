@@ -25,6 +25,12 @@ extern "system" {
     pub fn GetModuleHandleExA(flags: DWORD, name: *const u8, out: *mut *mut c_void) -> i32;
 }
 
+// Key state for the in-game selection/logging controls.
+#[link(name = "user32")]
+extern "system" {
+    pub fn GetAsyncKeyState(vk: i32) -> i16;
+}
+
 /// Name of the module that owns `addr`, for diagnosing which module overwrote a
 /// hook. Empty when it cannot be resolved.
 pub fn module_for_address(addr: *mut c_void) -> String {

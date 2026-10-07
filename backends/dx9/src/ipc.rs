@@ -41,17 +41,20 @@ fn run() {
                             proxy::set_replacements(replacements);
                         }
                         Ok(Some(ServerMessage::SetFlags {
-                            replace_overlay, ..
+                            filter_drawn,
+                            replace_overlay,
+                            ..
                         })) => {
-                            proxy::set_osd(replace_overlay);
+                            proxy::set_flags(filter_drawn, replace_overlay);
                         }
                         Ok(Some(ServerMessage::SetLogging {
                             enabled,
                             save_all,
                             output_dir,
+                            log_key,
                             ..
                         })) => {
-                            proxy::set_logging(enabled, save_all, output_dir);
+                            proxy::set_logging(enabled, save_all, output_dir, log_key);
                         }
                         Ok(Some(ServerMessage::Bye)) | Ok(None) | Err(_) => break,
                         Ok(Some(_)) => {}

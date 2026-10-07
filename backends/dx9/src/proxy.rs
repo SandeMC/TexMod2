@@ -97,6 +97,16 @@ struct State {
     log_save_all: bool,
     log_out_dir: String,
     saved: std::collections::HashSet<u32>,
+    /// In-game selection: texture pointers in first-seen order, the current
+    /// index, and the hashes bound this frame (for the `*` filter).
+    order: Vec<usize>,
+    seen: std::collections::HashSet<usize>,
+    drawn: std::collections::HashSet<u32>,
+    sel: usize,
+    filter_drawn: bool,
+    /// Configurable log key (0 = VK_RETURN).
+    log_key: u32,
+    prev_keys: [bool; 6],
 }
 
 #[repr(C)]
@@ -135,6 +145,13 @@ fn state() -> &'static Mutex<State> {
             log_save_all: false,
             log_out_dir: String::new(),
             saved: std::collections::HashSet::new(),
+            order: Vec::new(),
+            seen: std::collections::HashSet::new(),
+            drawn: std::collections::HashSet::new(),
+            sel: 0,
+            filter_drawn: false,
+            log_key: 0,
+            prev_keys: [false; 6],
         })
     })
 }
@@ -246,6 +263,95 @@ fn count_event(slot: &AtomicU32, tag: &str, limit: u32) {
     }
 }
 
+// --- In-game controls (parity with TexMod) --------------------------------
+
+const VK_RETURN: i32 = 0x0D;
+const VK_NUMPAD_ADD: i32 = 0x6B;
+const VK_NUMPAD_SUBTRACT: i32 = 0x6D;
+const VK_NUMPAD_MULTIPLY: i32 = 0x6A;
+const VK_NUMPAD_DIVIDE: i32 = 0x6F;
+const VK_DECIMAL: i32 = 0x6E;
+
+fn key_down(vk: i32) -> bool {
+    (unsafe { win32::GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+}
+
+/// Edge-triggered key check (true once per press).
+fn edge(st: &mut State, idx: usize, vk: i32) -> bool {
+    let down = key_down(vk);
+    let was = st.prev_keys[idx];
+    st.prev_keys[idx] = down;
+    down && !was
+}
+
+fn select_step(st: &mut State, dir: i32) {
+    let n = st.order.len();
+    if n == 0 {
+        return;
+    }
+    let mut i = st.sel.min(n - 1);
+    for _ in 0..n {
+        i = (i as i32 + dir).rem_euclid(n as i32) as usize;
+        let drawn = st
+            .order
+            .get(i)
+            .and_then(|p| st.hashes.get(p))
+            .is_some_and(|h| st.drawn.contains(h));
+        if !st.filter_drawn || drawn {
+            break;
+        }
+    }
+    st.sel = i;
+}
+
+/// Save the currently selected texture as a DDS (logging mode).
+fn save_selected(st: &State) {
+    if !st.log_enabled || st.log_out_dir.is_empty() {
+        return;
+    }
+    let Some(&ptr) = st.order.get(st.sel) else {
+        return;
+    };
+    let (Some(&hash), Some(&(w, h, fmt)), Some(bytes)) =
+        (st.hashes.get(&ptr), st.dims.get(&ptr), st.uploads.get(&ptr))
+    else {
+        return;
+    };
+    if let Some(df) = d3dfmt_to_dds(fmt) {
+        let _ = save_texture(&st.log_out_dir, hash, w, h, df, bytes);
+    }
+}
+
+/// Poll the in-game controls once per frame (numpad +/-/*///, log key).
+fn handle_input() {
+    let mut st = state_lock();
+    if edge(&mut st, 0, VK_NUMPAD_ADD) {
+        select_step(&mut st, 1);
+    }
+    if edge(&mut st, 1, VK_NUMPAD_SUBTRACT) {
+        select_step(&mut st, -1);
+    }
+    if edge(&mut st, 2, VK_NUMPAD_MULTIPLY) {
+        st.filter_drawn = !st.filter_drawn;
+    }
+    if edge(&mut st, 3, VK_NUMPAD_DIVIDE) {
+        st.sel = 0;
+        st.cache.clear();
+    }
+    if edge(&mut st, 4, VK_DECIMAL) {
+        st.cache.clear();
+    }
+    let log_key = if st.log_key == 0 {
+        VK_RETURN
+    } else {
+        st.log_key as i32
+    };
+    if edge(&mut st, 5, log_key) {
+        save_selected(&st);
+    }
+    st.drawn.clear();
+}
+
 /// Dump the exact bytes we hashed (level-0 LockRect surface) so the size can be
 /// pinned against the package's definition. `TEXMOD2_SURFACEDIR` overrides the
 /// default `<%TEMP%|game dir>\texmod2_surfaces`.
@@ -263,19 +369,21 @@ fn dump_surface(hash: u32, w: u32, h: u32, fmt: u32, data: &[u8]) {
     }
 }
 
-/// Enable/disable the in-game overlay.
-pub fn set_osd(enabled: bool) {
+/// Toggle the overlay `*` filter and the replace overlay.
+pub fn set_flags(filter_drawn: bool, replace_overlay: bool) {
     if let Ok(mut st) = state().lock() {
-        st.osd = enabled;
+        st.filter_drawn = filter_drawn;
+        st.osd = replace_overlay;
     }
 }
 
 /// Configure in-game texture logging.
-pub fn set_logging(enabled: bool, save_all: bool, out_dir: String) {
+pub fn set_logging(enabled: bool, save_all: bool, out_dir: String, log_key: u32) {
     if let Ok(mut st) = state().lock() {
         st.log_enabled = enabled;
         st.log_save_all = save_all;
         st.log_out_dir = out_dir;
+        st.log_key = log_key;
     }
 }
 
@@ -333,8 +441,28 @@ fn save_texture(dir: &str, hash: u32, w: u32, h: u32, fmt: DdsFormat, data: &[u8
 }
 
 fn current_status() -> String {
-    let n = state_lock().replacements.len();
-    format!("TexMod2 - {n} replacement(s) loaded")
+    let st = state_lock();
+    let repl = st.replacements.len();
+    let total = st.order.len();
+    let sel = if total == 0 { 0 } else { st.sel.min(total - 1) };
+    let hash = st
+        .order
+        .get(sel)
+        .and_then(|p| st.hashes.get(p))
+        .copied()
+        .unwrap_or(0);
+    let (w, h) = st
+        .order
+        .get(sel)
+        .and_then(|p| st.dims.get(p))
+        .map(|&(w, h, _)| (w, h))
+        .unwrap_or((0, 0));
+    let filter = if st.filter_drawn { " [drawn]" } else { "" };
+    format!(
+        "TexMod2  {repl} repl | tex {}/{} 0x{hash:08X} {w}x{h}{filter}",
+        if total == 0 { 0 } else { sel + 1 },
+        total
+    )
 }
 
 // --- exports ---------------------------------------------------------------
@@ -715,6 +843,9 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                     let mut st = state_lock();
                     st.hashes.insert(this as usize, hash);
                     st.uploads.insert(this as usize, hashed.to_vec());
+                    if st.seen.insert(this as usize) {
+                        st.order.push(this as usize);
+                    }
                     if st.log_enabled && st.log_save_all && !st.saved.contains(&hash) {
                         if let Some(df) = d3dfmt_to_dds(fmt) {
                             let out = st.log_out_dir.clone();
@@ -737,6 +868,12 @@ extern "system" fn hook_set_texture(
     texture: *mut c_void,
 ) -> HRESULT {
     count_event(&EV_SETTEX, "set-texture", 5);
+    if !texture.is_null() {
+        let mut st = state_lock();
+        if let Some(&h) = st.hashes.get(&(texture as usize)) {
+            st.drawn.insert(h);
+        }
+    }
     let orig = state_lock().originals.set_texture;
     if orig.is_null() {
         return -1;
@@ -781,6 +918,7 @@ extern "system" fn hook_present(
     if frames == 0 || frames == 99 || frames == 999 {
         append_hashlog(&format!("# present #{frames}"));
     }
+    handle_input();
     let orig = state_lock().originals.present;
     if orig.is_null() {
         return -1;

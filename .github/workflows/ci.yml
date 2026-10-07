@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lint, test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
+  release:
+    name: Release build
+    runs-on: windows-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI and core
+        run: cargo build --workspace --release
+      - name: Build 32-bit DX9 proxy
+        run: cargo build -p texmod-dx9 --target i686-pc-windows-msvc --release
+      - name: Build GUI
+        run: cargo build -p texmod-gui --features gui --release
+      - name: Stage artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/i686-pc-windows-msvc/release/texmod_dx9.dll dist/d3d9.dll
+          Copy-Item target/release/texmod2.exe dist/texmod2.exe
+          Copy-Item target/release/texmod2-gui.exe dist/texmod2-gui.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texmod2-windows
+          path: dist/*
