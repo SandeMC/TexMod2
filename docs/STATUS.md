@@ -15,26 +15,26 @@ _Last updated: 2026-10-08_
 | CLI (`tpf info/extract/build`, `hash`, `def`, `dds`) | `texmod-cli` | run against real fixtures |
 | DX9 proxy `d3d9.dll` | `backends/dx9` | builds; **exports verified in IDA** (`Direct3DCreate9`, `Direct3DCreate9Ex`); vtable hooks for CreateDevice/CreateTexture/SetTexture/EndScene/Present/LockRect/UnlockRect; **hook-locks** its device slots against the ASI stack restoring the vtable; D3DX replacement + opt-in ID3DXFont OSD + save-all DDS logging |
 | **In-game DX9 capture** | `backends/dx9` | one real NFSU2 race → **2041 unique hashes** + 2041 surface dumps (DXT1/DXT3/DXT5 + A8R8G8B8, all `D3DPOOL_MANAGED`); **69/110 `NFSU2.tpf` def hashes match exactly** (`tests/oracle.rs`) |
+| In-game controls (parity) | `backends/dx9` | numpad `+`/`-` select the current texture, `*` filters to drawn, `/`/`,` reset/reload; configurable log key saves the selected texture as DDS; OSD shows `repl/selection/hash/dims` |
+| Release packaging / CI | `.github/workflows/ci.yml`, `docs/INSTALL.md` | fmt + clippy `-D warnings` + tests on `windows-latest`; release job builds/upload `d3d9.dll` (x86), `texmod2.exe`, `texmod2-gui.exe` |
 | Named-pipe transport + server | `texmod-host::pipe`, `server` | tests round-trip over a real Windows named pipe; server broadcast test |
 | Launcher (drop-in d3d9.dll + restore) | `texmod-host::launcher` | test installs/restores; refuses system directories |
 | GUI (Package/Logging/Build) | `texmod-gui` | builds and launches (egui); wired to host server + launcher |
 
-`cargo test --workspace`: 38 tests pass. `cargo clippy --workspace --all-targets` clean.
+`cargo test --workspace`: 39 tests pass. `cargo clippy --workspace --all-targets` clean.
 `cargo fmt` applied.
 
 ## Not yet done / unverified
 
-- **In-game selection controls** (numpad `+`/`-`/`*`/`/`, log key): not implemented; only
-  save-all logging is wired.
-- **Launcher injection**: delivery is the drop-in `d3d9.dll` method; process injection/"add
-  game" is not implemented.
-- **Release packaging**: the 32-bit (`i686-pc-windows-msvc`) build exists and its exports are
-  undecorated (`#[export_name]`, verified in `backends/dx9/tests/exports.rs`); a release workflow
-  is still to be added.
+- **Launcher injection**: delivery is the drop-in `d3d9.dll` method; process injection/"add game"
+  is not implemented.
+- **Replace overlay** is a status line only (no texture preview / green "replaced" tint).
+- **`D3DPOOL_DEFAULT` textures**: only lockable (`MANAGED`/`SYSTEMMEM`) surfaces are hashed; none
+  were missed in the NFSU2 capture above.
 
 ## Suggested next steps
 
-1. Implement the numpad selection + log-key controls and the "replace overlay".
-2. Add a release workflow for the x86 proxy.
-3. Optional: `D3DPOOL_DEFAULT` copy-to-`SYSTEMMEM` hashing and `UpdateSurface`/`UpdateTexture`
-   hooks, if a future capture misses textures (none did in the NFSU2 race above).
+1. Texture-preview / replaced-tint overlay; selection reported to the GUI over IPC.
+2. Launcher "add game" via injection for games that don't load a local `d3d9.dll`.
+3. Optional `D3DPOOL_DEFAULT` copy-to-`SYSTEMMEM` hashing and `UpdateSurface`/`UpdateTexture`
+   hooks, if a future capture misses textures.
