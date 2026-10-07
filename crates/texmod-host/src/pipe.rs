@@ -22,6 +22,7 @@ const ERROR_PIPE_CONNECTED: u32 = 535;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const OPEN_EXISTING: u32 = 3;
+const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 
 extern "system" {
     fn CreateNamedPipeW(
@@ -49,6 +50,24 @@ extern "system" {
         template: *mut c_void,
     ) -> Handle;
     fn GetLastError() -> u32;
+    fn GetCurrentProcess() -> Handle;
+    fn DuplicateHandle(
+        source_process: Handle,
+        source: Handle,
+        target_process: Handle,
+        target: *mut Handle,
+        access: u32,
+        inherit: i32,
+        options: u32,
+    ) -> i32;
+    fn PeekNamedPipe(
+        h: Handle,
+        buf: *mut u8,
+        buf_len: u32,
+        read: *mut u32,
+        avail: *mut u32,
+        left: *mut u32,
+    ) -> i32;
 }
 
 fn invalid_handle() -> Handle {
@@ -131,6 +150,49 @@ impl Drop for PipeStream {
             DisconnectNamedPipe(self.handle);
             CloseHandle(self.handle);
         }
+    }
+}
+
+impl PipeStream {
+    /// Duplicate the underlying handle so one thread can read while another
+    /// writes (a named pipe is full-duplex at the OS level).
+    #[allow(dead_code)]
+    pub fn try_clone(&self) -> io::Result<PipeStream> {
+        let mut new: Handle = std::ptr::null_mut();
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.handle,
+                GetCurrentProcess(),
+                &mut new,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if ok == 0 || new.is_null() {
+            return Err(last_error());
+        }
+        Ok(PipeStream { handle: new })
+    }
+
+    /// Number of bytes currently readable without blocking.
+    pub fn bytes_available(&self) -> io::Result<u32> {
+        let mut avail: u32 = 0;
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(avail)
     }
 }
 

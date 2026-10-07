@@ -10,6 +10,8 @@ use texmod_core::Result;
 pub mod connection;
 #[cfg(windows)]
 pub mod pipe;
+#[cfg(windows)]
+pub mod server;
 
 pub use connection::Connection;
 
