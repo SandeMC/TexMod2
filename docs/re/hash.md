@@ -73,6 +73,18 @@ and byte source is still an open Phase 1 task and remains the compatibility risk
 - `Texmod.exe` and the loader `tmrls.dll` are nspack-packed (7 strings / 6 functions), so the
   hashing code is not statically visible without unpacking.
 
+### DDS dumps (2026-10-07)
+
+- `TexMod/Out` also has 19 `.dds` dumps named with the hash. `quick_checksum` **and** CRC-32 over
+  the DDS surface and the whole file matched **0/19** (`tests/dds_hash_vectors.rs`).
+- Decisive: `SPEED2.EXE_0x0E174561.dds` is a 256x2 32-bit texture whose surface is **all zero
+  bytes**, yet its filename hash is non-zero; and `0x00000000.dds` and `0x4647A9E4.dds` have
+  **byte-identical surfaces** but different hashes. So TexMod's hash is **not a function of the
+  saved image** — the DDS/BMP save re-encodes/reorders (D3DX save), so neither dump format can
+  validate the hash.
+- The hash must therefore be validated against the bytes TexMod actually sees in the D3D call it
+  hooks. Our proxy hashes the `LockRect` level-0 surface; the oracle is the in-game run below.
+
 ### Decisive oracle (needs a machine that runs the game)
 
 Install the built `backends/dx9` DLL as `d3d9.dll` beside the game, run it, and read
