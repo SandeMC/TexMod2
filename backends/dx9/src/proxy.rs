@@ -157,25 +157,38 @@ fn game_dir() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
-/// Path of the optional diagnostic log: `TEXMOD2_HASHLOG`, else
-/// `<game dir>\texmod2_hashes.txt`.
-fn hashlog_path() -> Option<&'static str> {
-    static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        std::env::var("TEXMOD2_HASHLOG")
-            .ok()
-            .or_else(|| game_dir().map(|d| format!("{d}\\texmod2_hashes.txt")))
+/// Directories where diagnostics are written: `%TEMP%` (where it has always
+/// worked) and the game folder, so the files are found either way.
+fn diag_dirs() -> &'static Vec<String> {
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let mut v = Vec::new();
+        if let Ok(t) = std::env::var("TEMP") {
+            v.push(t);
+        }
+        if let Some(d) = game_dir() {
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
+                v.push(d);
+            }
+        }
+        v
     })
-    .as_deref()
 }
 
 fn append_hashlog(line: &str) {
     use std::io::Write;
-    if let Some(path) = hashlog_path() {
+    let paths: Vec<String> = match std::env::var("TEXMOD2_HASHLOG").ok() {
+        Some(p) => vec![p],
+        None => diag_dirs()
+            .iter()
+            .map(|d| format!("{d}\\texmod2_hashes.txt"))
+            .collect(),
+    };
+    for path in paths {
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&path)
         {
             let _ = writeln!(f, "{line}");
         }
@@ -192,21 +205,21 @@ fn record_event(tag: &str) {
     append_hashlog(&format!("# {tag}"));
 }
 
-/// Dump the exact bytes we hashed (level-0 LockRect surface) so they can be
-/// paired with original TexMod's hashes on the same screen. Enabled by
-/// `TEXMOD2_SURFACEDIR`, else `<game dir>\texmod2_surfaces`.
+/// Dump the exact bytes we hashed (level-0 LockRect surface) so the size can be
+/// pinned against the package's definition. `TEXMOD2_SURFACEDIR` overrides the
+/// default `<%TEMP%|game dir>\texmod2_surfaces`.
 fn dump_surface(hash: u32, w: u32, h: u32, fmt: u32, data: &[u8]) {
-    static DIR: OnceLock<Option<String>> = OnceLock::new();
-    let Some(dir) = DIR.get_or_init(|| {
-        std::env::var("TEXMOD2_SURFACEDIR")
-            .ok()
-            .or_else(|| game_dir().map(|d| format!("{d}\\texmod2_surfaces")))
-    }) else {
-        return;
+    let dirs: Vec<String> = match std::env::var("TEXMOD2_SURFACEDIR").ok() {
+        Some(p) => vec![p],
+        None => diag_dirs()
+            .iter()
+            .map(|d| format!("{d}\\texmod2_surfaces"))
+            .collect(),
     };
-    let _ = std::fs::create_dir_all(dir);
-    let path = format!("{dir}\\{hash:08X}_{w}x{h}_{fmt:08X}.bin");
-    let _ = std::fs::write(path, data);
+    for dir in dirs {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(format!("{dir}\\{hash:08X}_{w}x{h}_{fmt:08X}.bin"), data);
+    }
 }
 
 /// Enable/disable the in-game overlay.
