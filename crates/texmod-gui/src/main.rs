@@ -55,6 +55,8 @@ mod app {
         def_path: String,
         build_comment: String,
         build_out: String,
+        // Launch
+        proxy_path: String,
     }
 
     impl Default for App {
@@ -76,6 +78,7 @@ mod app {
                 def_path: String::new(),
                 build_comment: String::new(),
                 build_out: String::new(),
+                proxy_path: "texmod_dx9.dll".into(),
             }
         }
     }
@@ -207,6 +210,32 @@ mod app {
             }
         }
 
+        fn launch_game(&mut self) {
+            let Some(exe) = rfd::FileDialog::new()
+                .add_filter("Executable", &["exe"])
+                .pick_file()
+            else {
+                return;
+            };
+            let proxy = std::path::PathBuf::from(&self.proxy_path);
+            if !proxy.exists() {
+                self.status = format!(
+                    "Proxy DLL not found: {} (build it with `cargo build -p texmod-dx9`)",
+                    proxy.display()
+                );
+                return;
+            }
+            match texmod_host::launcher::launch_with_proxy(&exe, &[], &proxy, "d3d9.dll") {
+                Ok(mut l) => {
+                    self.status = format!("Launched {} with proxy installed.", exe.display());
+                    std::thread::spawn(move || {
+                        let _ = l.wait_and_restore();
+                    });
+                }
+                Err(e) => self.status = format!("Launch failed: {e}"),
+            }
+        }
+
         fn package_mode(&mut self, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 if ui.button("Add .tpf/.zip…").clicked() {
@@ -217,6 +246,13 @@ mod app {
                 }
                 if ui.button("Commit to games").clicked() {
                     self.commit();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Proxy DLL:");
+                ui.text_edit_singleline(&mut self.proxy_path);
+                if ui.button("Launch game…").clicked() {
+                    self.launch_game();
                 }
             });
             ui.separator();

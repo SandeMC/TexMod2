@@ -8,6 +8,7 @@ use texmod_core::protocol::{encode, Replacement, ServerMessage};
 use texmod_core::Result;
 
 pub mod connection;
+pub mod launcher;
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
