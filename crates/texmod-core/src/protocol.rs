@@ -34,6 +34,14 @@ pub enum ClientMessage {
     },
     /// A texture was created/tracked; used to populate the GUI.
     TextureSeen { hash: u32, width: u32, height: u32 },
+    /// The in-game selection changed (backend-side numpad navigation).
+    Selection {
+        hash: u32,
+        /// 1-based position of the selected texture.
+        index: u32,
+        /// Total textures tracked this session.
+        count: u32,
+    },
     /// A texture was saved by the backend (logged path).
     Logged { path: String },
 }

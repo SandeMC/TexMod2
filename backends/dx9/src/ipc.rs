@@ -1,7 +1,13 @@
-//! Backend-side IPC client: connects to the host pipe, announces itself, and
-//! applies replacement sets as they arrive. Runs on a background thread and is
-//! started lazily once the proxy is actually loaded by a game.
+//! Backend-side IPC client: connects to the host pipe, announces itself,
+//! applies server messages, and relays in-game events (e.g. the selection) back
+//! to the host. Runs on a background thread and is started lazily once the proxy
+//! is loaded by a game.
+//!
+//! A single thread owns the pipe handle and multiplexes: it drains queued
+//! outbound messages, then peeks for inbound frames (writing on a *duplicated*
+//! pipe handle blocks, so one handle is used for both directions).
 
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 
 use texmod_core::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
@@ -9,7 +15,21 @@ use texmod_core::transport::{read_frame, write_frame};
 
 use crate::proxy;
 
-static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+static STARTED: OnceLock<()> = OnceLock::new();
+static OUT: OnceLock<Mutex<Option<mpsc::Sender<ClientMessage>>>> = OnceLock::new();
+
+fn out_slot() -> &'static Mutex<Option<mpsc::Sender<ClientMessage>>> {
+    OUT.get_or_init(|| Mutex::new(None))
+}
+
+/// Queue a message to the host (no-op when not connected).
+pub fn send(msg: ClientMessage) {
+    if let Ok(g) = out_slot().lock() {
+        if let Some(tx) = g.as_ref() {
+            let _ = tx.send(msg);
+        }
+    }
+}
 
 /// Start the IPC thread once (idempotent, non-blocking).
 pub fn ensure_started() {
@@ -25,6 +45,10 @@ fn exe_name() -> String {
         .unwrap_or_else(|| "<unknown>".into())
 }
 
+fn set_sender(tx: Option<mpsc::Sender<ClientMessage>>) {
+    *out_slot().lock().unwrap_or_else(|e| e.into_inner()) = tx;
+}
+
 fn run() {
     loop {
         if let Ok(mut stream) = texmod_host::pipe::connect_client(texmod_host::PIPE_NAME) {
@@ -35,34 +59,56 @@ fn run() {
                 x86: cfg!(target_pointer_width = "32"),
             };
             if write_frame(&mut stream, &hello).is_ok() {
-                loop {
-                    match read_frame::<ServerMessage, _>(&mut stream) {
-                        Ok(Some(ServerMessage::SetReplacements { replacements })) => {
-                            proxy::set_replacements(replacements);
+                let (tx, rx) = mpsc::channel::<ClientMessage>();
+                set_sender(Some(tx));
+
+                'session: loop {
+                    // 1. Flush queued outbound messages.
+                    loop {
+                        match rx.try_recv() {
+                            Ok(msg) => {
+                                if write_frame(&mut stream, &msg).is_err() {
+                                    break 'session;
+                                }
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => break 'session,
                         }
-                        Ok(Some(ServerMessage::SetFlags {
-                            filter_drawn,
-                            replace_overlay,
-                            ..
-                        })) => {
-                            proxy::set_flags(filter_drawn, replace_overlay);
-                        }
-                        Ok(Some(ServerMessage::SetLogging {
-                            enabled,
-                            save_all,
-                            output_dir,
-                            log_key,
-                            ..
-                        })) => {
-                            proxy::set_logging(enabled, save_all, output_dir, log_key);
-                        }
-                        Ok(Some(ServerMessage::Bye)) | Ok(None) | Err(_) => break,
-                        Ok(Some(_)) => {}
+                    }
+                    // 2. Drain inbound frames (non-blocking peek first).
+                    match stream.bytes_available() {
+                        Ok(0) => std::thread::sleep(Duration::from_millis(15)),
+                        Ok(_) => match read_frame::<ServerMessage, _>(&mut stream) {
+                            Ok(Some(msg)) => handle(msg),
+                            Ok(None) | Err(_) => break 'session,
+                        },
+                        Err(_) => break 'session,
                     }
                 }
+
+                set_sender(None);
             }
         }
         // The host may not be running yet; retry.
         std::thread::sleep(Duration::from_millis(1000));
+    }
+}
+
+fn handle(msg: ServerMessage) {
+    match msg {
+        ServerMessage::SetReplacements { replacements } => proxy::set_replacements(replacements),
+        ServerMessage::SetFlags {
+            filter_drawn,
+            replace_overlay,
+            ..
+        } => proxy::set_flags(filter_drawn, replace_overlay),
+        ServerMessage::SetLogging {
+            enabled,
+            save_all,
+            output_dir,
+            log_key,
+            ..
+        } => proxy::set_logging(enabled, save_all, output_dir, log_key),
+        ServerMessage::Bye | ServerMessage::Welcome { .. } | ServerMessage::Reload => {}
     }
 }

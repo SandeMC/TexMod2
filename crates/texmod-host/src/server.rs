@@ -23,6 +23,8 @@ pub struct GameInfo {
     pub id: u64,
     pub pid: u32,
     pub exe: String,
+    /// In-game selection reported by the backend: (hash, 1-based index, count).
+    pub selection: Option<(u32, u32, u32)>,
 }
 
 struct GameHandle {
@@ -92,7 +94,12 @@ fn handle_client(mut stream: PipeStream, games: Games) {
     let (tx, rx) = mpsc::channel::<ServerMessage>();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     lock(&games).push(GameHandle {
-        info: GameInfo { id, pid, exe },
+        info: GameInfo {
+            id,
+            pid,
+            exe,
+            selection: None,
+        },
         tx,
     });
 
@@ -117,6 +124,12 @@ fn handle_client(mut stream: PipeStream, games: Games) {
         match stream.bytes_available() {
             Ok(0) => std::thread::sleep(Duration::from_millis(5)),
             Ok(_) => match read_frame::<ClientMessage, _>(&mut stream) {
+                Ok(Some(ClientMessage::Selection { hash, index, count })) => {
+                    let mut g = lock(&games);
+                    if let Some(h) = g.iter_mut().find(|h| h.info.id == id) {
+                        h.info.selection = Some((hash, index, count));
+                    }
+                }
                 Ok(Some(_)) => {}
                 _ => break,
             },

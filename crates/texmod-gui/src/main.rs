@@ -265,7 +265,11 @@ mod app {
                 let games = server.games();
                 ui.label(format!("Connected games: {}", games.len()));
                 for g in games {
-                    ui.label(format!("  #{} {} (pid {})", g.id, g.exe, g.pid));
+                    let sel = g
+                        .selection
+                        .map(|(h, i, c)| format!("  |  sel {i}/{c}  0x{h:08X}"))
+                        .unwrap_or_default();
+                    ui.label(format!("  #{} {} (pid {}){}", g.id, g.exe, g.pid, sel));
                 }
                 ui.separator();
             }

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::texmod_checksum;
-use texmod_core::protocol::Replacement;
+use texmod_core::protocol::{ClientMessage, Replacement};
 use texmod_core::texture::{d3dformat_bits_per_pixel, DdsFormat};
 
 use crate::win32::{self, DWORD, HRESULT, S_OK, UINT};
@@ -107,6 +107,8 @@ struct State {
     /// Configurable log key (0 = VK_RETURN).
     log_key: u32,
     prev_keys: [bool; 6],
+    /// Last selection reported to the host over IPC.
+    last_sent: Option<(u32, u32, u32)>,
 }
 
 #[repr(C)]
@@ -152,6 +154,7 @@ fn state() -> &'static Mutex<State> {
             filter_drawn: false,
             log_key: 0,
             prev_keys: [false; 6],
+            last_sent: None,
         })
     })
 }
@@ -348,6 +351,29 @@ fn handle_input() {
     };
     if edge(&mut st, 5, log_key) {
         save_selected(&st);
+    }
+
+    // Report the selection to the host when it changes.
+    let total = st.order.len();
+    let sel = if total == 0 { 0 } else { st.sel.min(total - 1) };
+    let hash = st
+        .order
+        .get(sel)
+        .and_then(|p| st.hashes.get(p))
+        .copied()
+        .unwrap_or(0);
+    let cur = (
+        hash,
+        if total == 0 { 0 } else { (sel + 1) as u32 },
+        total as u32,
+    );
+    if st.last_sent != Some(cur) {
+        st.last_sent = Some(cur);
+        crate::ipc::send(ClientMessage::Selection {
+            hash: cur.0,
+            index: cur.1,
+            count: cur.2,
+        });
     }
     st.drawn.clear();
 }
