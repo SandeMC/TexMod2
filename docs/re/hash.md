@@ -63,6 +63,18 @@ must be reproduced byte-for-byte.
 **Conclusion:** `quick_checksum` remains the working model; confirming the exact `size` argument
 and byte source is still an open Phase 1 task and remains the compatibility risk.
 
+## Confirmation (2026-10-08)
+
+The original OpenTexMod author (laetemn, Google Groups "Introduction of OpenTexMod") states the
+hash is exactly this `QuickChecksum`, but that he did **not** know the size to pass
+(`width*height`, `/2`, or `/4`), nor whether it is computed over the raw texture data. So the
+**algorithm is right**; only the byte range/size needs pinning.
+
+Consequence: we no longer need TexMod's saved output. The `NFSU2.tpf` `texmod.def` (110 hashes,
+which are TexMod's hashes of the originals) is the oracle. Once our proxy dumps the exact locked
+surface bytes, we can test every size hypothesis offline against those 110 hashes and pick the one
+that matches.
+
 ## Validation evidence (2026-10-07)
 
 - `reference/binaries/TexMod Loader/TexMod/Out` holds 42 textures dumped by **original TexMod**
