@@ -62,3 +62,21 @@ must be reproduced byte-for-byte.
 
 **Conclusion:** `quick_checksum` remains the working model; confirming the exact `size` argument
 and byte source is still an open Phase 1 task and remains the compatibility risk.
+
+## Validation evidence (2026-10-07)
+
+- `reference/binaries/TexMod Loader/TexMod/Out` holds 42 textures dumped by **original TexMod**
+  (as 32-bit BMP) plus `TexMod.log` mapping `0xHASH|<file>.bmp`.
+- Brute-forcing every 32-bit channel permutation (24 orders) x row order x alpha fill over the BMP
+  pixel data reproduced **0/42** hashes. So the hash is over the **original D3D surface bytes**
+  (typically compressed DXT), not the decoded image TexMod saved. BMP/PNG dumps can't validate it.
+- `Texmod.exe` and the loader `tmrls.dll` are nspack-packed (7 strings / 6 functions), so the
+  hashing code is not statically visible without unpacking.
+
+### Decisive oracle (needs a machine that runs the game)
+
+Install the built `backends/dx9` DLL as `d3d9.dll` beside the game, run it, and read
+`%TEMP%\texmod2_hashes.txt` (each line `0xHASH|WxH|fmt`). Those hashes must appear in the
+`NFSU2.tpf` `texmod.def`, because the mod's originals were hashed by TexMod. A match confirms the
+algorithm and `size`; a mismatch localizes the difference. (This build environment could not launch
+the SafeDisc-protected `SPEED2.EXE`, so this test must run where the game starts.)

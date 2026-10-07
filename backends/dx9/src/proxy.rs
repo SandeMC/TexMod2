@@ -143,6 +143,29 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
     }
 }
 
+/// Optional hash capture for validation: appends `0xHASH|WxH|fmt` to the file
+/// named by the `TEXMOD2_HASHLOG` environment variable (set it before launch).
+fn record_hash(hash: u32, w: u32, h: u32, fmt: u32) {
+    use std::io::Write;
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| {
+        std::env::var("TEXMOD2_HASHLOG").ok().or_else(|| {
+            std::env::var("TEMP")
+                .ok()
+                .map(|t| format!("{t}\\texmod2_hashes.txt"))
+        })
+    }) else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "0x{hash:08X}|{w}x{h}|{fmt:#010X}");
+    }
+}
+
 /// Enable/disable the in-game overlay.
 pub fn set_osd(enabled: bool) {
     if let Ok(mut st) = state().lock() {
@@ -206,7 +229,8 @@ fn current_status() -> String {
 // --- exports ---------------------------------------------------------------
 
 /// Proxy for `Direct3DCreate9`.
-#[no_mangle]
+#[export_name = "Direct3DCreate9"]
+#[allow(non_snake_case)]
 pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
     crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9\0");
@@ -222,8 +246,8 @@ pub extern "system" fn Direct3DCreate9(sdk_version: u32) -> *mut c_void {
 }
 
 /// Proxy for `Direct3DCreate9Ex`.
-#[no_mangle]
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[export_name = "Direct3DCreate9Ex"]
+#[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn Direct3DCreate9Ex(sdk_version: u32, out: *mut *mut c_void) -> HRESULT {
     crate::ipc::ensure_started();
     let create = win32::resolve_system(b"Direct3DCreate9Ex\0");
@@ -434,6 +458,7 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                 if rec.bits != 0 && len > 0 && w > 0 && h > 0 {
                     let src = unsafe { std::slice::from_raw_parts(rec.bits as *const u8, len) };
                     let hash = quick_checksum(src);
+                    record_hash(hash, w, h, fmt);
                     let mut st = state_lock();
                     st.hashes.insert(this as usize, hash);
                     st.uploads.insert(this as usize, src.to_vec());
