@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::quick_checksum;
@@ -203,6 +204,19 @@ fn record_hash(hash: u32, w: u32, h: u32, fmt: u32) {
 /// Record a lifecycle event (e.g. that the proxy loaded into the game).
 fn record_event(tag: &str) {
     append_hashlog(&format!("# {tag}"));
+}
+
+static EV_DEV: AtomicU32 = AtomicU32::new(0);
+static EV_TEX: AtomicU32 = AtomicU32::new(0);
+static EV_LOCK: AtomicU32 = AtomicU32::new(0);
+static EV_UNLOCK: AtomicU32 = AtomicU32::new(0);
+
+/// Log the first few occurrences of an event (progress markers).
+fn count_event(slot: &AtomicU32, tag: &str, limit: u32) {
+    let n = slot.fetch_add(1, Ordering::Relaxed);
+    if n < limit {
+        append_hashlog(&format!("# {tag} #{n}"));
+    }
 }
 
 /// Dump the exact bytes we hashed (level-0 LockRect surface) so the size can be
@@ -419,6 +433,7 @@ extern "system" fn hook_create_device_ex(
 }
 
 unsafe fn on_device_created(device: *mut c_void) {
+    count_event(&EV_DEV, "device-created", 3);
     let vt = win32::vtable_of(device);
     let mut st = state_lock();
     st.device = device;
@@ -470,6 +485,7 @@ extern "system" fn hook_create_texture(
     if hr == S_OK && !out.is_null() {
         let tex = unsafe { *out };
         if !tex.is_null() {
+            count_event(&EV_TEX, &format!("create-texture {width}x{height}"), 3);
             let mut st = state_lock();
             st.dims.insert(tex as usize, (width, height, _format));
             // Hook the texture vtable once (shared by all textures of this class).
@@ -503,6 +519,7 @@ extern "system" fn hook_lock_rect(
         unsafe { std::mem::transmute(orig) };
     let hr = f(this, level, locked, rect, flags);
     if hr == S_OK && level == 0 && !locked.is_null() {
+        count_event(&EV_LOCK, "lock-rect0", 2);
         let lr = unsafe { &*locked };
         state().lock().unwrap().locks.insert(
             this as usize,
@@ -521,6 +538,7 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
         return -1;
     }
     if level == 0 {
+        count_event(&EV_UNLOCK, "unlock-rect0", 2);
         // Copy the uploaded bytes before handing control back.
         let rec = state_lock().locks.remove(&(this as usize));
         if let Some(rec) = rec {
