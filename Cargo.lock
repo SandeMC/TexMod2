@@ -3040,6 +3040,8 @@ dependencies = [
  "eframe",
  "egui",
  "rfd",
+ "serde",
+ "serde_json",
  "texmod-core",
  "texmod-host",
 ]

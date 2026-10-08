@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Enables the real egui/eframe application.
-gui = ["dep:eframe", "dep:egui", "dep:rfd"]
+gui = ["dep:eframe", "dep:egui", "dep:rfd", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 texmod-core = { path = "../texmod-core" }
@@ -21,3 +21,5 @@ texmod-host = { path = "../texmod-host" }
 eframe = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }

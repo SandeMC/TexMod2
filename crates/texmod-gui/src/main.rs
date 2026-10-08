@@ -1,10 +1,12 @@
-//! TexMod2 desktop GUI (egui/eframe): Package / Logging / Build modes.
+//! TexMod2 desktop GUI (egui/eframe).
 //!
-//! Built behind the `gui` feature so the default workspace build stays light:
+//! Primary flow (mirrors TexMod): add game executables, load/select `.tpf`
+//! packages, press **Play**. The proxy is installed and launched, and enabled
+//! packages are applied to any game that connects — no manual commit step.
 //!
-//! ```sh
-//! cargo build -p texmod-gui --features gui
-//! ```
+//! Package definitions and the texture bytes needed to apply a package are read
+//! on background threads, so the UI never blocks. State persists to
+//! `%APPDATA%\TexMod2\config.json`.
 
 #[cfg(not(feature = "gui"))]
 fn main() {
@@ -21,8 +23,14 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(feature = "gui")]
 mod app {
-    use texmod_core::package::{Package, PackageEntry};
-    use texmod_core::protocol::ServerMessage;
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    use serde::{Deserialize, Serialize};
+    use texmod_core::def::{self, DefEntry};
+    use texmod_core::protocol::{Replacement, ServerMessage};
+    use texmod_core::tpf;
 
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Mode {
@@ -31,11 +39,139 @@ mod app {
         Build,
     }
 
+    #[derive(Clone)]
     struct LoadedPackage {
+        path: PathBuf,
         name: String,
-        comment: Option<String>,
         enabled: bool,
-        entries: Vec<PackageEntry>,
+        defs: Vec<DefEntry>,
+    }
+
+    #[derive(Default, Serialize, Deserialize)]
+    struct PackageCfg {
+        path: String,
+        enabled: bool,
+    }
+
+    #[derive(Default, Serialize, Deserialize)]
+    struct Config {
+        packages: Vec<PackageCfg>,
+        game_exe: String,
+        proxy_path: String,
+        out_dir: String,
+        format: String,
+        save_all: bool,
+        filter_drawn: bool,
+        translucent: bool,
+        replace_overlay: bool,
+        log_key: u32,
+    }
+
+    fn config_path() -> PathBuf {
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        base.join("TexMod2").join("config.json")
+    }
+
+    fn load_config() -> Config {
+        std::fs::read_to_string(config_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_config(cfg: &Config) {
+        let path = config_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(s) = serde_json::to_string_pretty(cfg) {
+            let _ = std::fs::write(path, s);
+        }
+    }
+
+    /// First existing proxy DLL: explicit path, next to the GUI exe, then the
+    /// usual cargo build outputs.
+    fn resolve_proxy(explicit: &str) -> Option<PathBuf> {
+        let mut cands: Vec<PathBuf> = Vec::new();
+        if !explicit.is_empty() {
+            cands.push(PathBuf::from(explicit));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                cands.push(d.join("d3d9.dll"));
+                cands.push(d.join("texmod_dx9.dll"));
+            }
+        }
+        for rel in [
+            "texmod_dx9.dll",
+            r"target\i686-pc-windows-msvc\release\texmod_dx9.dll",
+            r"target\debug\texmod_dx9.dll",
+            r"target\release\texmod_dx9.dll",
+        ] {
+            cands.push(PathBuf::from(rel));
+        }
+        cands.into_iter().find(|p| p.exists())
+    }
+
+    fn file_name(path: &Path) -> String {
+        path.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    fn read_package(path: &Path, enabled: bool) -> Result<LoadedPackage, String> {
+        let reader = tpf::TpfReader::open_file(path).map_err(|e| e.to_string())?;
+        let defs = match reader.def_text().map_err(|e| e.to_string())? {
+            Some(text) => def::parse(&text).map_err(|e| e.to_string())?,
+            None => {
+                let mut v = Vec::new();
+                for m in reader.entries().map_err(|e| e.to_string())? {
+                    if let Some(hash) = DefEntry::hash_from_filename(&m.name) {
+                        v.push(DefEntry { hash, path: m.name });
+                    }
+                }
+                v
+            }
+        };
+        Ok(LoadedPackage {
+            path: path.to_path_buf(),
+            name: file_name(path),
+            enabled,
+            defs,
+        })
+    }
+
+    /// Read every enabled package's textures and build the replacement set.
+    /// First package wins on hash conflicts (top of the list).
+    fn build_replacements(packages: &[LoadedPackage]) -> Vec<Replacement> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for p in packages.iter().filter(|p| p.enabled) {
+            let Ok(reader) = tpf::TpfReader::open_file(&p.path) else {
+                continue;
+            };
+            for d in &p.defs {
+                if !seen.insert(d.hash) {
+                    continue;
+                }
+                let name = tpf::normalize_entry_name(&d.path);
+                if let Ok(Some(entry)) = reader.read(&name) {
+                    out.push(Replacement {
+                        hash: d.hash,
+                        name: entry.name,
+                        dds: entry.data,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    enum LoadMsg {
+        Ok(Box<LoadedPackage>),
+        Err(String),
     }
 
     struct App {
@@ -44,67 +180,142 @@ mod app {
         #[cfg(windows)]
         server: Option<texmod_host::Server>,
         status: String,
-        // Logging options
+        game_exe: String,
+        proxy_path: String,
+        // logging options
         out_dir: String,
         format: String,
         save_all: bool,
         filter_drawn: bool,
         translucent: bool,
         replace_overlay: bool,
-        /// Log key virtual-key code (0 = Enter).
         log_key: u32,
-        // Build options
+        // build options
         def_path: String,
         build_comment: String,
         build_out: String,
-        // Launch
-        proxy_path: String,
+        // async
+        load_tx: Sender<LoadMsg>,
+        load_rx: Receiver<LoadMsg>,
+        apply_tx: Sender<Vec<Replacement>>,
+        apply_rx: Receiver<Vec<Replacement>>,
+        pending_loads: usize,
+        applying: bool,
+        applied: Vec<Replacement>,
+        dirty: bool,
+        dirty_cfg: bool,
+        last_games: usize,
+        inited: bool,
     }
 
-    impl Default for App {
-        fn default() -> Self {
+    impl App {
+        fn new() -> Self {
+            let cfg = load_config();
+            let proxy_path = if cfg.proxy_path.is_empty() {
+                resolve_proxy("")
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "texmod_dx9.dll".into())
+            } else {
+                cfg.proxy_path.clone()
+            };
+            let (load_tx, load_rx) = channel();
+            let (apply_tx, apply_rx) = channel();
             Self {
                 mode: Mode::Package,
                 packages: Vec::new(),
                 #[cfg(windows)]
                 server: None,
-                status: "Ready. Load a .tpf, then start the server and run a game.".into(),
-                out_dir: std::env::current_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-                format: "dds".into(),
-                save_all: false,
-                filter_drawn: false,
-                translucent: false,
-                replace_overlay: true,
-                log_key: 0,
+                status: "Ready. Add game(s) and packages, then press Play.".into(),
+                game_exe: cfg.game_exe,
+                proxy_path,
+                out_dir: if cfg.out_dir.is_empty() {
+                    std::env::current_dir()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                } else {
+                    cfg.out_dir
+                },
+                format: if cfg.format.is_empty() {
+                    "dds".into()
+                } else {
+                    cfg.format
+                },
+                save_all: cfg.save_all,
+                filter_drawn: cfg.filter_drawn,
+                translucent: cfg.translucent,
+                replace_overlay: cfg.replace_overlay,
+                log_key: cfg.log_key,
                 def_path: String::new(),
                 build_comment: String::new(),
                 build_out: String::new(),
-                proxy_path: "texmod_dx9.dll".into(),
+                load_tx,
+                load_rx,
+                apply_tx,
+                apply_rx,
+                pending_loads: 0,
+                applying: false,
+                applied: Vec::new(),
+                dirty: true,
+                dirty_cfg: false,
+                last_games: 0,
+                inited: false,
             }
         }
-    }
 
-    impl App {
+        fn busy(&self) -> Option<String> {
+            if self.applying {
+                Some("Applying mods…".into())
+            } else if self.pending_loads > 0 {
+                Some(format!("Loading {} package(s)…", self.pending_loads))
+            } else {
+                None
+            }
+        }
+
+        fn config(&self) -> Config {
+            Config {
+                packages: self
+                    .packages
+                    .iter()
+                    .map(|p| PackageCfg {
+                        path: p.path.display().to_string(),
+                        enabled: p.enabled,
+                    })
+                    .collect(),
+                game_exe: self.game_exe.clone(),
+                proxy_path: self.proxy_path.clone(),
+                out_dir: self.out_dir.clone(),
+                format: self.format.clone(),
+                save_all: self.save_all,
+                filter_drawn: self.filter_drawn,
+                translucent: self.translucent,
+                replace_overlay: self.replace_overlay,
+                log_key: self.log_key,
+            }
+        }
+
         fn start_server(&mut self) {
             #[cfg(windows)]
             {
-                match texmod_host::Server::start(texmod_host::PIPE_NAME) {
-                    Ok(s) => {
-                        self.server = Some(s);
-                        self.status = format!(
-                            "Server listening on \\\\.\\pipe\\{}",
-                            texmod_host::PIPE_NAME
-                        );
+                if self.server.is_none() {
+                    match texmod_host::Server::start(texmod_host::PIPE_NAME) {
+                        Ok(s) => self.server = Some(s),
+                        Err(e) => self.status = format!("Server failed to start: {e}"),
                     }
-                    Err(e) => self.status = format!("Failed to start server: {e}"),
                 }
             }
-            #[cfg(not(windows))]
-            {
-                self.status = "Server transport is Windows-only in v1.".into();
-            }
+        }
+
+        fn spawn_load(&mut self, path: PathBuf, enabled: bool) {
+            self.pending_loads += 1;
+            let tx = self.load_tx.clone();
+            std::thread::spawn(move || {
+                let msg = match read_package(&path, enabled) {
+                    Ok(p) => LoadMsg::Ok(Box::new(p)),
+                    Err(e) => LoadMsg::Err(e),
+                };
+                let _ = tx.send(msg);
+            });
         }
 
         fn add_tpf(&mut self) {
@@ -114,63 +325,100 @@ mod app {
             else {
                 return;
             };
-            match Package::from_tpf(&path) {
-                Ok(pkg) => {
-                    self.status =
-                        format!("Loaded {} ({} textures)", path.display(), pkg.entries.len());
-                    self.packages.push(LoadedPackage {
-                        name: path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| path.display().to_string()),
-                        comment: pkg.comment,
-                        enabled: true,
-                        entries: pkg.entries,
+            if self.packages.iter().any(|p| p.path == path) {
+                self.status = format!("{} is already loaded", path.display());
+                return;
+            }
+            self.status = format!("Reading {}…", file_name(&path));
+            self.spawn_load(path, true);
+        }
+
+        fn apply_to_games(&mut self) {
+            if self.applying {
+                return;
+            }
+            if !self.packages.iter().any(|p| p.enabled) {
+                self.status = "No enabled packages to apply.".into();
+                return;
+            }
+            let pkgs = self.packages.clone();
+            let tx = self.apply_tx.clone();
+            self.applying = true;
+            self.status = "Reading texture data…".into();
+            std::thread::spawn(move || {
+                let set = build_replacements(&pkgs);
+                let _ = tx.send(set);
+            });
+        }
+
+        fn broadcast(&self, msg: ServerMessage) {
+            #[cfg(windows)]
+            if let Some(s) = &self.server {
+                s.broadcast(msg);
+            }
+            #[cfg(not(windows))]
+            let _ = msg;
+        }
+
+        fn push_settings(&self) {
+            self.broadcast(ServerMessage::SetLogging {
+                enabled: true,
+                save_all: self.save_all,
+                output_dir: self.out_dir.clone(),
+                format: self.format.clone(),
+                log_key: self.log_key,
+            });
+            self.broadcast(ServerMessage::SetFlags {
+                filter_drawn: self.filter_drawn,
+                translucent: self.translucent,
+                replace_overlay: self.replace_overlay,
+            });
+        }
+
+        fn resolve_game(&self) -> Option<PathBuf> {
+            if self.game_exe.is_empty() {
+                return None;
+            }
+            let p = PathBuf::from(&self.game_exe);
+            p.exists().then_some(p)
+        }
+
+        fn pick_game(&mut self) {
+            if let Some(f) = rfd::FileDialog::new()
+                .add_filter("Executable", &["exe"])
+                .pick_file()
+            {
+                self.game_exe = f.display().to_string();
+                self.dirty_cfg = true;
+            }
+        }
+
+        fn play(&mut self) {
+            let Some(exe) = self.resolve_game() else {
+                self.status = "Add a game executable first (Add game…).".into();
+                return;
+            };
+            let Some(proxy) = resolve_proxy(&self.proxy_path) else {
+                self.status =
+                    "Proxy DLL not found — build it with `cargo build -p texmod-dx9`.".into();
+                return;
+            };
+            self.proxy_path = proxy.display().to_string();
+            self.dirty_cfg = true;
+            self.start_server();
+            // Ensure a set exists before the game connects.
+            if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
+                self.apply_to_games();
+            }
+            match texmod_host::launcher::launch_with_proxy(&exe, &[], &proxy, "d3d9.dll") {
+                Ok(mut l) => {
+                    self.status = format!("Launched {}. Mods apply automatically.", exe.display());
+                    std::thread::spawn(move || {
+                        let _ = l.wait_and_restore();
                     });
                 }
-                Err(e) => self.status = format!("Failed to load {}: {e}", path.display()),
+                Err(e) => self.status = format!("Launch failed: {e}"),
             }
-        }
-
-        fn enabled_packages(&self) -> Vec<Package> {
-            self.packages
-                .iter()
-                .filter(|p| p.enabled)
-                .map(|p| Package {
-                    source: None,
-                    comment: p.comment.clone(),
-                    entries: p.entries.clone(),
-                })
-                .collect()
-        }
-
-        fn commit(&mut self) {
-            let set = texmod_host::build_replacement_set(&self.enabled_packages());
-            let n = set.len();
-            #[cfg(windows)]
-            if let Some(s) = &self.server {
-                s.broadcast(ServerMessage::SetReplacements { replacements: set });
-            }
-            self.status = format!("Committed {n} replacements.");
-        }
-
-        fn push_logging(&mut self) {
-            #[cfg(windows)]
-            if let Some(s) = &self.server {
-                s.broadcast(ServerMessage::SetLogging {
-                    enabled: true,
-                    save_all: self.save_all,
-                    output_dir: self.out_dir.clone(),
-                    format: self.format.clone(),
-                    log_key: self.log_key,
-                });
-                s.broadcast(ServerMessage::SetFlags {
-                    filter_drawn: self.filter_drawn,
-                    translucent: self.translucent,
-                    replace_overlay: self.replace_overlay,
-                });
-            }
-            self.status = "Logging settings pushed.".into();
         }
 
         fn build_tpf(&mut self) {
@@ -178,7 +426,7 @@ mod app {
                 self.status = "Choose a definition file and an output path.".into();
                 return;
             }
-            let def_file = std::path::Path::new(&self.def_path);
+            let def_file = Path::new(&self.def_path);
             let text = match std::fs::read_to_string(def_file) {
                 Ok(t) => t,
                 Err(e) => {
@@ -186,22 +434,20 @@ mod app {
                     return;
                 }
             };
-            let entries = match texmod_core::def::parse(&text) {
+            let entries = match def::parse(&text) {
                 Ok(e) => e,
                 Err(e) => {
                     self.status = format!("Bad def: {e}");
                     return;
                 }
             };
-            let dir = def_file
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."));
+            let dir = def_file.parent().unwrap_or_else(|| Path::new("."));
             let comment = if self.build_comment.is_empty() {
                 None
             } else {
                 Some(self.build_comment.as_str())
             };
-            match texmod_core::tpf::build_from_def(&entries, dir, comment) {
+            match tpf::build_from_def(&entries, dir, comment) {
                 Ok(bytes) => match std::fs::write(&self.build_out, bytes) {
                     Ok(()) => {
                         self.status =
@@ -213,89 +459,124 @@ mod app {
             }
         }
 
-        fn launch_game(&mut self) {
-            let Some(exe) = rfd::FileDialog::new()
-                .add_filter("Executable", &["exe"])
-                .pick_file()
-            else {
-                return;
-            };
-            let proxy = std::path::PathBuf::from(&self.proxy_path);
-            if !proxy.exists() {
-                self.status = format!(
-                    "Proxy DLL not found: {} (build it with `cargo build -p texmod-dx9`)",
-                    proxy.display()
-                );
-                return;
-            }
-            match texmod_host::launcher::launch_with_proxy(&exe, &[], &proxy, "d3d9.dll") {
-                Ok(mut l) => {
-                    self.status = format!("Launched {} with proxy installed.", exe.display());
-                    std::thread::spawn(move || {
-                        let _ = l.wait_and_restore();
-                    });
+        fn poll_async(&mut self) {
+            loop {
+                match self.load_rx.try_recv() {
+                    Ok(LoadMsg::Ok(p)) => {
+                        self.pending_loads = self.pending_loads.saturating_sub(1);
+                        self.status = format!("Loaded {} ({} textures)", p.name, p.defs.len());
+                        self.packages.push(*p);
+                        self.dirty = true;
+                        self.dirty_cfg = true;
+                    }
+                    Ok(LoadMsg::Err(e)) => {
+                        self.pending_loads = self.pending_loads.saturating_sub(1);
+                        self.status = format!("Load failed: {e}");
+                    }
+                    Err(_) => break,
                 }
-                Err(e) => self.status = format!("Launch failed: {e}"),
+            }
+            if let Ok(set) = self.apply_rx.try_recv() {
+                self.applying = false;
+                let n = set.len();
+                self.applied = set;
+                self.dirty = false;
+                self.broadcast(ServerMessage::SetReplacements {
+                    replacements: self.applied.clone(),
+                });
+                self.push_settings();
+                self.status = format!("Applied {n} replacements.");
             }
         }
 
+        fn on_new_games(&mut self, count: usize) {
+            if count > self.last_games {
+                if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
+                    self.dirty = true;
+                } else if !self.applied.is_empty() {
+                    self.broadcast(ServerMessage::SetReplacements {
+                        replacements: self.applied.clone(),
+                    });
+                    self.push_settings();
+                }
+            }
+            self.last_games = count;
+        }
+
+        // ---- UI -------------------------------------------------------------
+
         fn package_mode(&mut self, ui: &mut egui::Ui) {
-            ui.horizontal(|ui| {
-                if ui.button("Add .tpf/.zip…").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Add package (.tpf/.zip)…").clicked() {
                     self.add_tpf();
                 }
-                if ui.button("Start server").clicked() {
-                    self.start_server();
+                if ui
+                    .add_enabled(
+                        self.resolve_game().is_none(),
+                        egui::Button::new("Add game…"),
+                    )
+                    .clicked()
+                {
+                    self.pick_game();
                 }
-                if ui.button("Commit to games").clicked() {
-                    self.commit();
+                let can_play = self.resolve_game().is_some();
+                if ui
+                    .add_enabled(can_play, egui::Button::new("Play"))
+                    .clicked()
+                {
+                    self.play();
                 }
+                if ui.button("Apply now").clicked() {
+                    self.apply_to_games();
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Game:");
+                ui.text_edit_singleline(&mut self.game_exe);
             });
             ui.horizontal(|ui| {
-                ui.label("Proxy DLL:");
+                ui.label("Proxy:");
                 ui.text_edit_singleline(&mut self.proxy_path);
-                if ui.button("Launch game…").clicked() {
-                    self.launch_game();
-                }
             });
-            ui.separator();
 
             #[cfg(windows)]
-            if let Some(server) = &self.server {
-                let games = server.games();
+            {
+                let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
+                self.on_new_games(games.len());
                 ui.label(format!("Connected games: {}", games.len()));
-                for g in games {
+                for g in &games {
                     let sel = g
                         .selection
                         .map(|(h, i, c)| format!("  |  sel {i}/{c}  0x{h:08X}"))
                         .unwrap_or_default();
                     ui.label(format!("  #{} {} (pid {}){}", g.id, g.exe, g.pid, sel));
                 }
-                ui.separator();
             }
+            ui.separator();
 
             if self.packages.is_empty() {
-                ui.label("No packages loaded.");
+                ui.label("No packages loaded. Add a .tpf to load its textures.");
                 return;
             }
 
             let mut move_up: Option<usize> = None;
             let mut move_down: Option<usize> = None;
             let mut remove: Option<usize> = None;
+            let mut toggled = false;
             for (i, p) in self.packages.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut p.enabled, "");
-                    ui.label(format!("{} — {} textures", p.name, p.entries.len()));
-                    if let Some(c) = &p.comment {
-                        ui.label(egui::RichText::new(c).weak());
+                    if ui.checkbox(&mut p.enabled, "").changed() {
+                        toggled = true;
                     }
-                    if ui.small_button("↑").clicked() {
+                    ui.label(format!("{} — {} textures", p.name, p.defs.len()));
+                    if ui.small_button("^").clicked() {
                         move_up = Some(i);
                     }
-                    if ui.small_button("↓").clicked() {
+                    if ui.small_button("v").clicked() {
                         move_down = Some(i);
                     }
-                    if ui.small_button("✕").clicked() {
+                    if ui.small_button("x").clicked() {
                         remove = Some(i);
                     }
                 });
@@ -303,18 +584,29 @@ mod app {
             if let Some(i) = move_up {
                 if i > 0 {
                     self.packages.swap(i, i - 1);
+                    self.dirty = true;
+                    self.dirty_cfg = true;
                 }
             }
             if let Some(i) = move_down {
                 if i + 1 < self.packages.len() {
                     self.packages.swap(i, i + 1);
+                    self.dirty = true;
+                    self.dirty_cfg = true;
                 }
             }
             if let Some(i) = remove {
                 self.packages.remove(i);
+                self.dirty = true;
+                self.dirty_cfg = true;
+            }
+            if toggled {
+                self.dirty = true;
+                self.dirty_cfg = true;
             }
             ui.separator();
             ui.label("Top of the list wins when two packages replace the same texture.");
+            ui.label("Press Play to launch the game; the enabled packages apply automatically.");
         }
 
         fn logging_mode(&mut self, ui: &mut egui::Ui) {
@@ -325,6 +617,7 @@ mod app {
                 if ui.button("Browse…").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         self.out_dir = dir.display().to_string();
+                        self.dirty_cfg = true;
                     }
                 }
             });
@@ -338,18 +631,44 @@ mod app {
                         }
                     });
             });
-            ui.checkbox(&mut self.save_all, "Save all textures (as they load)");
-            ui.checkbox(&mut self.filter_drawn, "Filter to drawn textures (*)");
-            ui.checkbox(&mut self.translucent, "Translucent overlay");
-            ui.checkbox(&mut self.replace_overlay, "Replace-texture overlay");
+            if ui
+                .checkbox(&mut self.save_all, "Save all textures (as they load)")
+                .changed()
+            {
+                self.dirty_cfg = true;
+            }
+            if ui
+                .checkbox(&mut self.filter_drawn, "Filter to drawn textures (*)")
+                .changed()
+            {
+                self.dirty_cfg = true;
+            }
+            if ui
+                .checkbox(&mut self.translucent, "Translucent overlay")
+                .changed()
+            {
+                self.dirty_cfg = true;
+            }
+            if ui
+                .checkbox(&mut self.replace_overlay, "Replace-texture overlay")
+                .changed()
+            {
+                self.dirty_cfg = true;
+            }
             ui.horizontal(|ui| {
                 ui.label("Log key (VK code, 0 = Enter):");
-                ui.add(egui::DragValue::new(&mut self.log_key).range(0..=255));
+                if ui
+                    .add(egui::DragValue::new(&mut self.log_key).range(0..=255))
+                    .changed()
+                {
+                    self.dirty_cfg = true;
+                }
             });
             ui.separator();
             ui.label("In-game keys: numpad +/- select, * filter, / reset, , reload.");
             if ui.button("Apply logging settings").clicked() {
-                self.push_logging();
+                self.push_settings();
+                self.status = "Logging settings pushed.".into();
             }
         }
 
@@ -391,6 +710,41 @@ mod app {
 
     impl eframe::App for App {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            if !self.inited {
+                self.inited = true;
+                self.start_server();
+                let cfg = load_config();
+                for pc in cfg.packages {
+                    let path = PathBuf::from(&pc.path);
+                    if path.exists() {
+                        self.spawn_load(path, pc.enabled);
+                    }
+                }
+            }
+
+            self.poll_async();
+
+            #[cfg(windows)]
+            {
+                let games = self.server.as_ref().map(|s| s.games().len()).unwrap_or(0);
+                if games > 0
+                    && !self.applying
+                    && (self.dirty || self.applied.is_empty())
+                    && self.packages.iter().any(|p| p.enabled)
+                {
+                    self.apply_to_games();
+                }
+            }
+
+            if self.dirty_cfg {
+                save_config(&self.config());
+                self.dirty_cfg = false;
+            }
+
+            if self.busy().is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+
             egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("TexMod2");
@@ -398,6 +752,11 @@ mod app {
                     ui.selectable_value(&mut self.mode, Mode::Package, "Package");
                     ui.selectable_value(&mut self.mode, Mode::Logging, "Logging");
                     ui.selectable_value(&mut self.mode, Mode::Build, "Build");
+                    if let Some(b) = self.busy() {
+                        ui.separator();
+                        ui.spinner();
+                        ui.label(b);
+                    }
                 });
             });
             egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -413,10 +772,6 @@ mod app {
 
     pub fn run() -> eframe::Result<()> {
         let options = eframe::NativeOptions::default();
-        eframe::run_native(
-            "TexMod2",
-            options,
-            Box::new(|_cc| Ok(Box::<App>::default())),
-        )
+        eframe::run_native("TexMod2", options, Box::new(|_cc| Ok(Box::new(App::new()))))
     }
 }

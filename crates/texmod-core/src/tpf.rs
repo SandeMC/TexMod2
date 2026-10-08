@@ -185,6 +185,44 @@ pub fn def_from_entries(entries: &[ZipEntry]) -> Option<Result<Vec<DefEntry>>> {
     None
 }
 
+/// A TPF opened for repeated, cheap entry reads.
+///
+/// De-obfuscates once, so listing entries or pulling individual textures does
+/// not re-XOR the whole archive each time (important for large packages).
+pub struct TpfReader {
+    plain: Vec<u8>,
+}
+
+impl TpfReader {
+    pub fn open(bytes: &[u8]) -> Self {
+        Self {
+            plain: deobfuscate(bytes),
+        }
+    }
+
+    /// Open directly from a file path.
+    pub fn open_file(path: &Path) -> Result<Self> {
+        Ok(Self::open(&std::fs::read(path)?))
+    }
+
+    /// List archive entries without inflating any data.
+    pub fn entries(&self) -> Result<Vec<ZipMeta>> {
+        zip::list(&self.plain)
+    }
+
+    /// Read one entry by name (inflates only that entry).
+    pub fn read(&self, name: &str) -> Result<Option<ZipEntry>> {
+        zip::read_named(&self.plain, name, Some(&TPF_PASSWORD))
+    }
+
+    /// The embedded `texmod.def` text, if present.
+    pub fn def_text(&self) -> Result<Option<String>> {
+        Ok(self
+            .read("texmod.def")?
+            .map(|e| String::from_utf8_lossy(&e.data).into_owned()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
