@@ -401,29 +401,68 @@ mod app {
             }
         }
 
+        /// Copy our proxy into the game folder as `d3d9.dll`, backing up any
+        /// existing file once. Kept in place (not restored on exit) so the game
+        /// can also be launched normally afterwards.
+        fn install_proxy(&mut self) -> Result<PathBuf, String> {
+            let exe = self.resolve_game().ok_or("add a game executable first")?;
+            let dir = exe.parent().ok_or("game executable has no folder")?;
+            let proxy = resolve_proxy(&self.proxy_path).ok_or(
+                "proxy DLL not found — build it with `cargo build -p texmod-dx9`".to_string(),
+            )?;
+            self.proxy_path = proxy.display().to_string();
+            self.dirty_cfg = true;
+
+            let target = dir.join("d3d9.dll");
+            if target.exists() {
+                let bak = dir.join("d3d9.dll.texmod2-backup");
+                if !bak.exists() {
+                    std::fs::rename(&target, &bak).map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::copy(&proxy, &target).map_err(|e| e.to_string())?;
+            Ok(target)
+        }
+
+        fn remove_proxy(&mut self) {
+            let Some(exe) = self.resolve_game() else {
+                self.status = "Add a game executable first.".into();
+                return;
+            };
+            let Some(dir) = exe.parent() else { return };
+            let target = dir.join("d3d9.dll");
+            let bak = dir.join("d3d9.dll.texmod2-backup");
+            let _ = std::fs::remove_file(&target);
+            if bak.exists() {
+                let _ = std::fs::rename(&bak, &target);
+            }
+            self.status = "Proxy removed from the game folder.".into();
+        }
+
         fn play(&mut self) {
             let Some(exe) = self.resolve_game() else {
                 self.status = "Add a game executable first (Add game…).".into();
                 return;
             };
-            let Some(proxy) = resolve_proxy(&self.proxy_path) else {
-                self.status =
-                    "Proxy DLL not found — build it with `cargo build -p texmod-dx9`.".into();
-                return;
-            };
-            self.proxy_path = proxy.display().to_string();
-            self.dirty_cfg = true;
             self.start_server();
             // Ensure a set exists before the game connects.
             if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
                 self.apply_to_games();
             }
-            match texmod_host::launcher::launch_with_proxy(&exe, &[], &proxy, "d3d9.dll") {
-                Ok(mut l) => {
-                    self.status = format!("Launched {}. Mods apply automatically.", exe.display());
-                    std::thread::spawn(move || {
-                        let _ = l.wait_and_restore();
-                    });
+            match self.install_proxy() {
+                Ok(t) => self.status = format!("Proxy installed at {}. Launching…", t.display()),
+                Err(e) => {
+                    self.status = format!("Install failed: {e}");
+                    return;
+                }
+            }
+            let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
+            match std::process::Command::new(&exe).current_dir(cwd).spawn() {
+                Ok(_) => {
+                    self.status = format!(
+                        "Launched {}. Mods apply automatically; d3d9.dll stays installed.",
+                        exe.display()
+                    )
                 }
                 Err(e) => self.status = format!("Launch failed: {e}"),
             }
@@ -499,14 +538,16 @@ mod app {
 
         fn on_new_games(&mut self, count: usize) {
             if count > self.last_games {
-                if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
-                    self.dirty = true;
-                } else if !self.applied.is_empty() {
+                // A new game connected: push the current set (build first if needed)
+                // and always push settings (test pattern works without packages).
+                if !self.applied.is_empty() {
                     self.broadcast(ServerMessage::SetReplacements {
                         replacements: self.applied.clone(),
                     });
-                    self.push_settings();
+                } else if self.packages.iter().any(|p| p.enabled) {
+                    self.dirty = true;
                 }
+                self.push_settings();
             }
             self.last_games = count;
         }
@@ -536,6 +577,21 @@ mod app {
                 }
                 if ui.button("Apply now").clicked() {
                     self.apply_to_games();
+                }
+                if ui
+                    .add_enabled(can_play, egui::Button::new("Install proxy"))
+                    .clicked()
+                {
+                    match self.install_proxy() {
+                        Ok(t) => self.status = format!("Installed {}", t.display()),
+                        Err(e) => self.status = format!("Install failed: {e}"),
+                    }
+                }
+                if ui
+                    .add_enabled(can_play, egui::Button::new("Remove proxy"))
+                    .clicked()
+                {
+                    self.remove_proxy();
                 }
             });
 

@@ -136,5 +136,8 @@ fn main() {
                 std::ptr::null(),
             )
         );
+
+        // Stay alive so the proxy's IPC thread can connect to the host.
+        std::thread::sleep(std::time::Duration::from_secs(4));
     }
 }
