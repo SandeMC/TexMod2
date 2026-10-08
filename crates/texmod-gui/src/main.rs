@@ -92,6 +92,36 @@ mod app {
         }
     }
 
+    /// Append a line to `%APPDATA%\TexMod2\gui.log` for diagnostics.
+    fn glog(msg: &str) {
+        use std::io::Write;
+        let path = config_path().with_file_name("gui.log");
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+
+    fn server_msg_name(m: &ServerMessage) -> String {
+        match m {
+            ServerMessage::SetReplacements { replacements } => {
+                format!("SetReplacements({})", replacements.len())
+            }
+            ServerMessage::SetFlags { .. } => "SetFlags".into(),
+            ServerMessage::SetLogging { .. } => "SetLogging".into(),
+            ServerMessage::SetTestPattern { enabled } => format!("SetTestPattern({enabled})"),
+            ServerMessage::Reload => "Reload".into(),
+            ServerMessage::Bye => "Bye".into(),
+            ServerMessage::Welcome { .. } => "Welcome".into(),
+        }
+    }
+
     /// First existing proxy DLL: explicit path, next to the GUI exe, then the
     /// usual cargo build outputs.
     fn resolve_proxy(explicit: &str) -> Option<PathBuf> {
@@ -304,14 +334,21 @@ mod app {
             {
                 if self.server.is_none() {
                     match texmod_host::Server::start(texmod_host::PIPE_NAME) {
-                        Ok(s) => self.server = Some(s),
-                        Err(e) => self.status = format!("Server failed to start: {e}"),
+                        Ok(s) => {
+                            glog("server: listening");
+                            self.server = Some(s);
+                        }
+                        Err(e) => {
+                            glog(&format!("server: failed {e}"));
+                            self.status = format!("Server failed to start: {e}");
+                        }
                     }
                 }
             }
         }
 
         fn spawn_load(&mut self, path: PathBuf, enabled: bool) {
+            glog(&format!("load: start {}", file_name(&path)));
             self.pending_loads += 1;
             let tx = self.load_tx.clone();
             std::thread::spawn(move || {
@@ -350,6 +387,7 @@ mod app {
             let tx = self.apply_tx.clone();
             self.applying = true;
             self.status = "Reading texture data…".into();
+            glog("apply: start");
             std::thread::spawn(move || {
                 let set = build_replacements(&pkgs);
                 let _ = tx.send(set);
@@ -357,6 +395,7 @@ mod app {
         }
 
         fn broadcast(&self, msg: ServerMessage) {
+            glog(&format!("broadcast: {}", server_msg_name(&msg)));
             #[cfg(windows)]
             if let Some(s) = &self.server {
                 s.broadcast(msg);
@@ -421,6 +460,7 @@ mod app {
                 }
             }
             std::fs::copy(&proxy, &target).map_err(|e| e.to_string())?;
+            glog(&format!("install: ok {}", target.display()));
             Ok(target)
         }
 
@@ -459,12 +499,16 @@ mod app {
             let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
             match std::process::Command::new(&exe).current_dir(cwd).spawn() {
                 Ok(_) => {
+                    glog("play: spawned");
                     self.status = format!(
                         "Launched {}. Mods apply automatically; d3d9.dll stays installed.",
                         exe.display()
                     )
                 }
-                Err(e) => self.status = format!("Launch failed: {e}"),
+                Err(e) => {
+                    glog(&format!("play: spawn failed {e}"));
+                    self.status = format!("Launch failed: {e}");
+                }
             }
         }
 
@@ -526,6 +570,7 @@ mod app {
             if let Ok(set) = self.apply_rx.try_recv() {
                 self.applying = false;
                 let n = set.len();
+                glog(&format!("apply: done n={n}"));
                 self.applied = set;
                 self.dirty = false;
                 self.broadcast(ServerMessage::SetReplacements {
@@ -537,6 +582,9 @@ mod app {
         }
 
         fn on_new_games(&mut self, count: usize) {
+            if count != self.last_games {
+                glog(&format!("games: {count}"));
+            }
             if count > self.last_games {
                 // A new game connected: push the current set (build first if needed)
                 // and always push settings (test pattern works without packages).

@@ -52,6 +52,7 @@ fn set_sender(tx: Option<mpsc::Sender<ClientMessage>>) {
 fn run() {
     loop {
         if let Ok(mut stream) = texmod_host::pipe::connect_client(texmod_host::PIPE_NAME) {
+            proxy::log_event("ipc: connected");
             let hello = ClientMessage::Hello {
                 protocol: PROTOCOL_VERSION,
                 pid: std::process::id(),
@@ -59,6 +60,7 @@ fn run() {
                 x86: cfg!(target_pointer_width = "32"),
             };
             if write_frame(&mut stream, &hello).is_ok() {
+                proxy::log_event("ipc: hello sent");
                 let (tx, rx) = mpsc::channel::<ClientMessage>();
                 set_sender(Some(tx));
 
@@ -79,18 +81,36 @@ fn run() {
                     match stream.bytes_available() {
                         Ok(0) => std::thread::sleep(Duration::from_millis(15)),
                         Ok(_) => match read_frame::<ServerMessage, _>(&mut stream) {
-                            Ok(Some(msg)) => handle(msg),
+                            Ok(Some(msg)) => {
+                                proxy::log_event(&format!("ipc: recv {}", msg_name(&msg)));
+                                handle(msg);
+                            }
                             Ok(None) | Err(_) => break 'session,
                         },
                         Err(_) => break 'session,
                     }
                 }
 
+                proxy::log_event("ipc: disconnected");
                 set_sender(None);
             }
         }
         // The host may not be running yet; retry.
         std::thread::sleep(Duration::from_millis(1000));
+    }
+}
+
+fn msg_name(m: &ServerMessage) -> String {
+    match m {
+        ServerMessage::Welcome { .. } => "Welcome".into(),
+        ServerMessage::SetReplacements { replacements } => {
+            format!("SetReplacements({})", replacements.len())
+        }
+        ServerMessage::SetFlags { .. } => "SetFlags".into(),
+        ServerMessage::SetLogging { .. } => "SetLogging".into(),
+        ServerMessage::SetTestPattern { enabled } => format!("SetTestPattern({enabled})"),
+        ServerMessage::Reload => "Reload".into(),
+        ServerMessage::Bye => "Bye".into(),
     }
 }
 

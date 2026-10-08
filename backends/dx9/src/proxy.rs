@@ -214,6 +214,36 @@ fn debug_on() -> bool {
     })
 }
 
+/// Always-on, bounded lifecycle log next to the game exe (`texmod2_proxy.log`),
+/// so we can diagnose whether the proxy loaded and talked to the host without
+/// any environment setup.
+fn log_path() -> Option<String> {
+    game_dir().map(|d| format!("{d}\\texmod2_proxy.log"))
+}
+
+static LOG_LINES: AtomicU32 = AtomicU32::new(0);
+
+fn append_log(line: &str) {
+    use std::io::Write;
+    if LOG_LINES.fetch_add(1, Ordering::Relaxed) > 4000 {
+        return;
+    }
+    if let Some(path) = log_path() {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// Lifecycle logger used by other proxy modules (e.g. the IPC client).
+pub fn log_event(tag: &str) {
+    append_log(tag);
+}
+
 fn append_hashlog(line: &str) {
     use std::io::Write;
     if !debug_on() {
@@ -249,7 +279,7 @@ fn record_hash(hash: u32, w: u32, h: u32, fmt: u32) {
 
 /// Record a lifecycle event (e.g. that the proxy loaded into the game).
 fn record_event(tag: &str) {
-    append_hashlog(&format!("# {tag}"));
+    append_log(&format!("# {tag}"));
 }
 
 static EV_DEV: AtomicU32 = AtomicU32::new(0);
@@ -266,6 +296,7 @@ static TEST_PATTERN: AtomicBool = AtomicBool::new(false);
 static EV_PRESENT: AtomicU32 = AtomicU32::new(0);
 static EV_CDEV: AtomicU32 = AtomicU32::new(0);
 static EV_TEXREQ: AtomicU32 = AtomicU32::new(0);
+static EV_TEST: AtomicU32 = AtomicU32::new(0);
 
 /// `IID_IDirect3DDevice9Ex`.
 #[repr(C)]
@@ -286,7 +317,7 @@ const IID_ID3DDEVICE9EX: Guid = Guid {
 fn count_event(slot: &AtomicU32, tag: &str, limit: u32) {
     let n = slot.fetch_add(1, Ordering::Relaxed);
     if n < limit {
-        append_hashlog(&format!("# {tag} #{n}"));
+        append_log(&format!("# {tag} #{n}"));
     }
 }
 
@@ -425,6 +456,7 @@ pub fn set_flags(filter_drawn: bool, replace_overlay: bool) {
 
 /// Enable/disable the solid-colour test pattern (debug aid).
 pub fn set_test_pattern(enabled: bool) {
+    append_log(&format!("proxy: set_test_pattern={enabled}"));
     TEST_PATTERN.store(enabled, Ordering::Release);
     if !enabled {
         if let Ok(mut st) = state().lock() {
@@ -719,10 +751,10 @@ unsafe fn start_vtable_monitor(vt: *mut *mut c_void) {
             ];
             let mut last: [usize; 4] = watch.map(|(_, w, _)| w as usize);
             let mut rehooks: [u32; 4] = [0; 4];
-            append_hashlog(&format!("# vtmon start vt={vt:p}"));
+            append_log(&format!("# vtmon start vt={vt:p}"));
             for (slot, _, name) in watch {
                 let cur = vt.add(slot).read();
-                append_hashlog(&format!("# vtmon {name} slot={slot} ours={cur:p}"));
+                append_log(&format!("# vtmon {name} slot={slot} ours={cur:p}"));
             }
             loop {
                 // Fast poll: while a foreign hooker owns the vtable we miss
@@ -1027,6 +1059,7 @@ fn test_replacement(texture: *mut c_void) -> Option<*mut c_void> {
         return None;
     }
     let created = solid_replacement(w, h)?;
+    count_event(&EV_TEST, "test-pattern applied", 3);
     state_lock().test_cache.insert((w, h), created);
     Some(created)
 }
