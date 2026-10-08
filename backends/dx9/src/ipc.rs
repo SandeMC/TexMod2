@@ -109,6 +109,7 @@ fn handle(msg: ServerMessage) {
             log_key,
             ..
         } => proxy::set_logging(enabled, save_all, output_dir, log_key),
+        ServerMessage::SetTestPattern { enabled } => proxy::set_test_pattern(enabled),
         ServerMessage::Bye | ServerMessage::Welcome { .. } | ServerMessage::Reload => {}
     }
 }

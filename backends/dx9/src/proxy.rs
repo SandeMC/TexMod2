@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::texmod_checksum;
 use texmod_core::protocol::{ClientMessage, Replacement};
-use texmod_core::texture::{d3dformat_bits_per_pixel, DdsFormat};
+use texmod_core::texture::{d3dformat_bits_per_pixel, wrap_dds, DdsFormat};
 
 use crate::win32::{self, DWORD, HRESULT, S_OK, UINT};
 
@@ -114,6 +114,8 @@ struct State {
     prev_keys: [bool; 6],
     /// Last selection reported to the host over IPC.
     last_sent: Option<(u32, u32, u32)>,
+    /// Test-pattern textures cached by (width, height).
+    test_cache: HashMap<(u32, u32), *mut c_void>,
 }
 
 #[repr(C)]
@@ -159,6 +161,7 @@ fn state() -> &'static Mutex<State> {
             log_key: 0,
             prev_keys: [false; 6],
             last_sent: None,
+            test_cache: HashMap::new(),
         })
     })
 }
@@ -259,6 +262,7 @@ static EV_ENDSCENE: AtomicU32 = AtomicU32::new(0);
 /// Fast-path flags read on the `SetTexture` hot path without locking.
 static HAS_REPLACEMENTS: AtomicBool = AtomicBool::new(false);
 static FILTER_DRAWN: AtomicBool = AtomicBool::new(false);
+static TEST_PATTERN: AtomicBool = AtomicBool::new(false);
 static EV_PRESENT: AtomicU32 = AtomicU32::new(0);
 static EV_CDEV: AtomicU32 = AtomicU32::new(0);
 static EV_TEXREQ: AtomicU32 = AtomicU32::new(0);
@@ -417,6 +421,16 @@ pub fn set_flags(filter_drawn: bool, replace_overlay: bool) {
         st.osd = replace_overlay;
     }
     FILTER_DRAWN.store(filter_drawn, Ordering::Release);
+}
+
+/// Enable/disable the solid-colour test pattern (debug aid).
+pub fn set_test_pattern(enabled: bool) {
+    TEST_PATTERN.store(enabled, Ordering::Release);
+    if !enabled {
+        if let Ok(mut st) = state().lock() {
+            st.test_cache.clear();
+        }
+    }
 }
 
 /// Configure in-game texture logging.
@@ -922,6 +936,13 @@ extern "system" fn hook_set_texture(
     let f: extern "system" fn(*mut c_void, u32, *mut c_void) -> HRESULT =
         unsafe { std::mem::transmute(orig) };
 
+    // Debug: paint every tracked texture a solid colour.
+    if TEST_PATTERN.load(Ordering::Relaxed) && !texture.is_null() {
+        if let Some(r) = test_replacement(texture) {
+            return f(this, stage, r);
+        }
+    }
+
     // No mods loaded: zero-overhead pass-through (still track the `*` filter).
     if !HAS_REPLACEMENTS.load(Ordering::Acquire) {
         if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
@@ -990,6 +1011,35 @@ extern "system" fn hook_present(
         *const c_void,
     ) -> HRESULT = unsafe { std::mem::transmute(orig) };
     f(this, src, dst, hwnd, dirty)
+}
+
+/// Solid-colour replacement for `texture`'s dimensions, cached by (w, h).
+fn test_replacement(texture: *mut c_void) -> Option<*mut c_void> {
+    let (w, h) = {
+        let st = state_lock();
+        let (w, h, _) = *st.dims.get(&(texture as usize))?;
+        if let Some(&cached) = st.test_cache.get(&(w, h)) {
+            return Some(cached);
+        }
+        (w, h)
+    };
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let created = solid_replacement(w, h)?;
+    state_lock().test_cache.insert((w, h), created);
+    Some(created)
+}
+
+/// Build an A8R8G8B8 solid-magenta texture at `w`x`h`.
+fn solid_replacement(w: u32, h: u32) -> Option<*mut c_void> {
+    let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+    for px in data.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0xFF, 0x00, 0xFF, 0xFF]); // BGRA magenta
+    }
+    let dds = wrap_dds(w, h, DdsFormat::Rgb32, 1, &data);
+    let device = state_lock().device;
+    unsafe { create_texture_from_dds(device, &dds) }
 }
 
 /// Resolve, creating if needed, the replacement texture for `texture`'s hash.

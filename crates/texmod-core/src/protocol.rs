@@ -66,6 +66,9 @@ pub enum ServerMessage {
         translucent: bool,
         replace_overlay: bool,
     },
+    /// Debug: replace every tracked texture with a solid colour, to confirm the
+    /// replacement pipeline works end to end.
+    SetTestPattern { enabled: bool },
     /// Re-read replacement data from the host.
     Reload,
     /// Detach and unload.

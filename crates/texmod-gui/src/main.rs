@@ -65,6 +65,7 @@ mod app {
         translucent: bool,
         replace_overlay: bool,
         log_key: u32,
+        test_pattern: bool,
     }
 
     fn config_path() -> PathBuf {
@@ -190,6 +191,8 @@ mod app {
         translucent: bool,
         replace_overlay: bool,
         log_key: u32,
+        /// Debug: replace every tracked texture with a solid colour.
+        test_pattern: bool,
         // build options
         def_path: String,
         build_comment: String,
@@ -245,6 +248,7 @@ mod app {
                 translucent: cfg.translucent,
                 replace_overlay: cfg.replace_overlay,
                 log_key: cfg.log_key,
+                test_pattern: cfg.test_pattern,
                 def_path: String::new(),
                 build_comment: String::new(),
                 build_out: String::new(),
@@ -291,6 +295,7 @@ mod app {
                 translucent: self.translucent,
                 replace_overlay: self.replace_overlay,
                 log_key: self.log_key,
+                test_pattern: self.test_pattern,
             }
         }
 
@@ -372,6 +377,9 @@ mod app {
                 filter_drawn: self.filter_drawn,
                 translucent: self.translucent,
                 replace_overlay: self.replace_overlay,
+            });
+            self.broadcast(ServerMessage::SetTestPattern {
+                enabled: self.test_pattern,
             });
         }
 
@@ -539,6 +547,18 @@ mod app {
                 ui.label("Proxy:");
                 ui.text_edit_singleline(&mut self.proxy_path);
             });
+            if ui
+                .checkbox(
+                    &mut self.test_pattern,
+                    "Test pattern: replace all textures with magenta",
+                )
+                .changed()
+            {
+                self.broadcast(ServerMessage::SetTestPattern {
+                    enabled: self.test_pattern,
+                });
+                self.dirty_cfg = true;
+            }
 
             #[cfg(windows)]
             {
