@@ -122,12 +122,23 @@ mod app {
         }
     }
 
-    /// First existing proxy DLL: explicit path, next to the GUI exe, then the
-    /// usual cargo build outputs.
+    /// The game is 32-bit, so never use the host (x64) cargo outputs
+    /// (`target\debug|release\texmod_dx9.dll`) as the proxy.
+    fn is_host_build(p: &Path) -> bool {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        s.ends_with("target\\debug\\texmod_dx9.dll")
+            || s.ends_with("target\\release\\texmod_dx9.dll")
+    }
+
+    /// First existing *32-bit* proxy DLL: explicit path, next to the GUI exe,
+    /// then the `i686-pc-windows-msvc` cargo outputs.
     fn resolve_proxy(explicit: &str) -> Option<PathBuf> {
         let mut cands: Vec<PathBuf> = Vec::new();
         if !explicit.is_empty() {
-            cands.push(PathBuf::from(explicit));
+            let p = PathBuf::from(explicit);
+            if p.exists() && !is_host_build(&p) {
+                cands.push(p);
+            }
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(d) = exe.parent() {
@@ -138,8 +149,7 @@ mod app {
         for rel in [
             "texmod_dx9.dll",
             r"target\i686-pc-windows-msvc\release\texmod_dx9.dll",
-            r"target\debug\texmod_dx9.dll",
-            r"target\release\texmod_dx9.dll",
+            r"target\i686-pc-windows-msvc\debug\texmod_dx9.dll",
         ] {
             cands.push(PathBuf::from(rel));
         }
@@ -244,13 +254,9 @@ mod app {
     impl App {
         fn new() -> Self {
             let cfg = load_config();
-            let proxy_path = if cfg.proxy_path.is_empty() {
-                resolve_proxy("")
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "texmod_dx9.dll".into())
-            } else {
-                cfg.proxy_path.clone()
-            };
+            let proxy_path = resolve_proxy(&cfg.proxy_path)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| cfg.proxy_path.clone());
             let (load_tx, load_rx) = channel();
             let (apply_tx, apply_rx) = channel();
             Self {
