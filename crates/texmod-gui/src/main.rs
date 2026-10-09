@@ -701,7 +701,6 @@ mod app {
             #[cfg(windows)]
             {
                 let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
-                self.on_new_games(games.len());
                 ui.label(format!("Connected games: {}", games.len()));
                 for g in &games {
                     let sel = g
@@ -884,8 +883,9 @@ mod app {
 
             #[cfg(windows)]
             {
-                let games = self.server.as_ref().map(|s| s.games().len()).unwrap_or(0);
-                if games > 0
+                let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
+                self.on_new_games(games.len());
+                if !games.is_empty()
                     && !self.applying
                     && (self.dirty || self.applied.is_empty())
                     && self.packages.iter().any(|p| p.enabled)
@@ -899,9 +899,9 @@ mod app {
                 self.dirty_cfg = false;
             }
 
-            if self.busy().is_some() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(120));
-            }
+            // Keep polling so a game connecting is noticed promptly even when the
+            // window is idle (egui otherwise only repaints on input).
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
 
             egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
                 ui.horizontal(|ui| {
