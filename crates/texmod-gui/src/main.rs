@@ -36,6 +36,7 @@ mod app {
         Package,
         Logging,
         Build,
+        Textures,
     }
 
     #[derive(Clone)]
@@ -52,7 +53,7 @@ mod app {
         enabled: bool,
     }
 
-    #[derive(Default, Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize)]
     struct Config {
         packages: Vec<PackageCfg>,
         game_exe: String,
@@ -65,6 +66,24 @@ mod app {
         replace_overlay: bool,
         log_key: u32,
         test_pattern: bool,
+    }
+
+    impl Default for Config {
+        fn default() -> Self {
+            Self {
+                packages: Vec::new(),
+                game_exe: String::new(),
+                proxy_path: String::new(),
+                out_dir: String::new(),
+                format: "dds".into(),
+                save_all: false,
+                filter_drawn: false,
+                translucent: false,
+                replace_overlay: true,
+                log_key: 0,
+                test_pattern: false,
+            }
+        }
     }
 
     fn config_path() -> PathBuf {
@@ -161,6 +180,24 @@ mod app {
             .unwrap_or_else(|| path.display().to_string())
     }
 
+    /// Human-readable name for a D3DFORMAT value.
+    fn fmt_name(fmt: u32) -> String {
+        match fmt {
+            0x3154_5844 => "DXT1".into(),
+            0x3254_5844 => "DXT2".into(),
+            0x3354_5844 => "DXT3".into(),
+            0x3454_5844 => "DXT4".into(),
+            0x3554_5844 => "DXT5".into(),
+            0x3149_5441 => "ATI1".into(),
+            0x3249_5441 => "ATI2".into(),
+            21 => "A8R8G8B8".into(),
+            22 => "X8R8G8B8".into(),
+            23 => "R5G6B5".into(),
+            0 => "UNKNOWN".into(),
+            other => format!("0x{other:X}"),
+        }
+    }
+
     fn read_package(path: &Path, enabled: bool) -> Result<LoadedPackage, String> {
         let reader = tpf::TpfReader::open_file(path).map_err(|e| e.to_string())?;
         let defs = match reader.def_text().map_err(|e| e.to_string())? {
@@ -210,6 +247,8 @@ mod app {
         def_path: String,
         build_comment: String,
         build_out: String,
+        /// Explorer search filter.
+        search: String,
         // async
         load_tx: Sender<LoadMsg>,
         load_rx: Receiver<LoadMsg>,
@@ -258,6 +297,7 @@ mod app {
                 def_path: String::new(),
                 build_comment: String::new(),
                 build_out: String::new(),
+                search: String::new(),
                 load_tx,
                 load_rx,
                 pending_loads: 0,
@@ -740,6 +780,53 @@ mod app {
             }
         }
 
+        fn textures_mode(&mut self, ui: &mut egui::Ui) {
+            #[cfg(windows)]
+            {
+                let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
+                let Some(game) = games.first() else {
+                    ui.label("No game connected. Press Play.");
+                    return;
+                };
+                let texs = self
+                    .server
+                    .as_ref()
+                    .map(|s| s.textures(game.id))
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} — {} textures", game.exe, texs.len()));
+                    ui.label("Search:");
+                    ui.text_edit_singleline(&mut self.search);
+                });
+                ui.separator();
+                let filter = self.search.to_lowercase();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("texgrid").striped(true).show(ui, |ui| {
+                        ui.strong("Hash");
+                        ui.strong("Size");
+                        ui.strong("Format");
+                        ui.end_row();
+                        for (hash, w, h, fmt) in &texs {
+                            let hs = format!("0x{hash:08X}");
+                            let size = format!("{w}x{h}");
+                            if !filter.is_empty()
+                                && !hs.to_lowercase().contains(&filter)
+                                && !size.contains(&filter)
+                            {
+                                continue;
+                            }
+                            ui.label(hs);
+                            ui.label(size);
+                            ui.label(fmt_name(*fmt));
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            #[cfg(not(windows))]
+            ui.label("The texture explorer is Windows-only in v1.");
+        }
+
         fn build_mode(&mut self, ui: &mut egui::Ui) {
             ui.heading("Build mode");
             ui.horizontal(|ui| {
@@ -819,6 +906,7 @@ mod app {
                     ui.selectable_value(&mut self.mode, Mode::Package, "Package");
                     ui.selectable_value(&mut self.mode, Mode::Logging, "Logging");
                     ui.selectable_value(&mut self.mode, Mode::Build, "Build");
+                    ui.selectable_value(&mut self.mode, Mode::Textures, "Textures");
                     if let Some(b) = self.busy() {
                         ui.separator();
                         ui.spinner();
@@ -833,6 +921,7 @@ mod app {
                 Mode::Package => self.package_mode(ui),
                 Mode::Logging => self.logging_mode(ui),
                 Mode::Build => self.build_mode(ui),
+                Mode::Textures => self.textures_mode(ui),
             });
         }
     }

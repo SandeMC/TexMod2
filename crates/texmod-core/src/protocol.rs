@@ -33,7 +33,12 @@ pub enum ClientMessage {
         x86: bool,
     },
     /// A texture was created/tracked; used to populate the GUI.
-    TextureSeen { hash: u32, width: u32, height: u32 },
+    TextureSeen {
+        hash: u32,
+        width: u32,
+        height: u32,
+        format: u32,
+    },
     /// The in-game selection changed (backend-side numpad navigation).
     Selection {
         hash: u32,

@@ -1015,6 +1015,12 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                     st.uploads.insert(this as usize, hashed.to_vec());
                     if st.seen.insert(this as usize) {
                         st.order.push(this as usize);
+                        crate::ipc::send(ClientMessage::TextureSeen {
+                            hash,
+                            width: w,
+                            height: h,
+                            format: fmt,
+                        });
                     }
                     if st.log_enabled && st.log_save_all && !st.saved.contains(&hash) {
                         if let Some(df) = d3dfmt_to_dds(fmt) {
