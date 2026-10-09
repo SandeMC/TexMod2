@@ -1438,7 +1438,7 @@ pub fn request_thumbnail(hash: u32) {
     let Ok(rgba) = decode_rgba8(&dds, &info) else {
         return;
     };
-    let (tw, th, small) = downscale(&rgba, w, h, 128);
+    let (tw, th, small) = downscale(&rgba, w, h, 96);
     crate::ipc::send(ClientMessage::Thumbnail {
         hash,
         width: tw,

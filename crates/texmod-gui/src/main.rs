@@ -251,8 +251,10 @@ mod app {
         search: String,
         /// Currently selected texture hash (explorer).
         selected_tex: Option<u32>,
-        /// Preview texture for the selected hash.
-        preview: Option<egui::TextureHandle>,
+        /// Cached thumbnails by hash (explorer grid).
+        thumbs: std::collections::HashMap<u32, egui::TextureHandle>,
+        /// Hashes already requested (avoid re-requesting every frame).
+        requested: std::collections::HashSet<u32>,
         // async
         load_tx: Sender<LoadMsg>,
         load_rx: Receiver<LoadMsg>,
@@ -303,7 +305,8 @@ mod app {
                 build_out: String::new(),
                 search: String::new(),
                 selected_tex: None,
-                preview: None,
+                thumbs: std::collections::HashMap::new(),
+                requested: std::collections::HashSet::new(),
                 load_tx,
                 load_rx,
                 pending_loads: 0,
@@ -814,55 +817,113 @@ mod app {
                     ui.label("Search:");
                     ui.text_edit_singleline(&mut self.search);
                 });
-                if let Some(hash) = self.selected_tex {
-                    ui.horizontal(|ui| {
-                        if let Some(tex) = &self.preview {
-                            ui.image((tex.id(), egui::vec2(128.0, 128.0)));
+                // Fixed-height detail area (prevents the layout jumping on click).
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 140.0),
+                    egui::Layout::left_to_right(egui::Align::Min),
+                    |ui| {
+                        if let Some(hash) = self.selected_tex {
+                            if let Some(tex) = self.thumbs.get(&hash) {
+                                ui.image((tex.id(), egui::vec2(128.0, 128.0)));
+                            } else {
+                                ui.allocate_space(egui::vec2(128.0, 128.0));
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(format!("Selected 0x{hash:08X}"));
+                                if ui.button("Extract as DDS").clicked() {
+                                    self.send_to_games(ServerMessage::SaveTexture { hash });
+                                    self.status = format!("Extract requested for 0x{hash:08X}");
+                                }
+                            });
                         } else {
-                            ui.label("(loading preview…)");
+                            ui.label("Click a texture below to preview and extract it.");
                         }
-                        ui.vertical(|ui| {
-                            ui.label(format!("Selected 0x{hash:08X}"));
-                            if ui.button("Extract as DDS").clicked() {
-                                self.send_to_games(ServerMessage::SaveTexture { hash });
-                                self.status = format!("Extract requested for 0x{hash:08X}");
-                            }
-                        });
-                    });
-                }
+                    },
+                );
                 ui.separator();
+
                 let filter = self.search.to_lowercase();
+                let items: Vec<(u32, u32, u32, u32)> = texs
+                    .iter()
+                    .copied()
+                    .filter(|(hash, w, h, _)| {
+                        filter.is_empty()
+                            || format!("0x{hash:08X}").to_lowercase().contains(&filter)
+                            || format!("{w}x{h}").contains(&filter)
+                    })
+                    .collect();
+                let cell = 84.0;
+                let cols = ((ui.available_width() / cell).floor() as usize).max(1);
+                let rows = items.len().div_ceil(cols);
                 let mut clicked: Option<u32> = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("texgrid").striped(true).show(ui, |ui| {
-                        ui.strong("Hash");
-                        ui.strong("Size");
-                        ui.strong("Format");
-                        ui.end_row();
-                        for (hash, w, h, fmt) in &texs {
-                            let hs = format!("0x{hash:08X}");
-                            let size = format!("{w}x{h}");
-                            if !filter.is_empty()
-                                && !hs.to_lowercase().contains(&filter)
-                                && !size.contains(&filter)
-                            {
-                                continue;
-                            }
-                            let selected = self.selected_tex == Some(*hash);
-                            if ui.selectable_label(selected, &hs).clicked() {
-                                clicked = Some(*hash);
-                            }
-                            ui.label(size);
-                            ui.label(fmt_name(*fmt));
-                            ui.end_row();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, cell, rows, |ui, range| {
+                        for row in range {
+                            ui.horizontal(|ui| {
+                                for col in 0..cols {
+                                    let i = row * cols + col;
+                                    if i >= items.len() {
+                                        break;
+                                    }
+                                    let (hash, w, h, fmt) = items[i];
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(cell - 6.0, cell - 6.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if let Some(tex) = self.thumbs.get(&hash) {
+                                        ui.painter().image(
+                                            tex.id(),
+                                            rect,
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            egui::Color32::WHITE,
+                                        );
+                                    } else {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            3.0,
+                                            egui::Color32::from_gray(45),
+                                        );
+                                        if self.requested.insert(hash) {
+                                            self.send_to_games(ServerMessage::RequestThumbnail {
+                                                hash,
+                                            });
+                                        }
+                                    }
+                                    if self.selected_tex == Some(hash) {
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            3.0,
+                                            egui::Stroke::new(2.0_f32, egui::Color32::GREEN),
+                                        );
+                                    }
+                                    let resp = resp.on_hover_text(format!(
+                                        "0x{hash:08X}  {w}x{h}  {}",
+                                        fmt_name(fmt)
+                                    ));
+                                    if resp.hovered() {
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            3.0,
+                                            egui::Stroke::new(1.0_f32, egui::Color32::LIGHT_BLUE),
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        clicked = Some(hash);
+                                    }
+                                }
+                            });
                         }
                     });
-                });
                 if let Some(hash) = clicked {
                     self.selected_tex = Some(hash);
-                    self.preview = None;
-                    self.send_to_games(ServerMessage::RequestThumbnail { hash });
-                    self.status = format!("Preview requested for 0x{hash:08X}");
+                    if !self.thumbs.contains_key(&hash) && self.requested.insert(hash) {
+                        self.send_to_games(ServerMessage::RequestThumbnail { hash });
+                    }
+                    self.status = format!("Selected 0x{hash:08X}");
                 }
             }
             #[cfg(not(windows))]
@@ -923,12 +984,17 @@ mod app {
 
             #[cfg(windows)]
             {
-                let thumb = self.server.as_ref().and_then(|s| s.take_thumbnail());
-                if let Some((_hash, w, h, rgba)) = thumb {
+                while let Some((hash, w, h, rgba)) =
+                    self.server.as_ref().and_then(|s| s.take_thumbnail())
+                {
                     let img =
                         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                    self.preview =
-                        Some(ctx.load_texture("tex_preview", img, egui::TextureOptions::LINEAR));
+                    let tex = ctx.load_texture(
+                        format!("tex_{hash:08X}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbs.insert(hash, tex);
                 }
             }
 
