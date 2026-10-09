@@ -33,6 +33,7 @@ use crate::win32::{self, DWORD, HRESULT, S_OK, UINT};
 const ID3D9_CREATE_DEVICE: usize = 16;
 const ID3D9EX_CREATE_DEVICE_EX: usize = 18;
 
+const D3DDEV_RESET: usize = 16;
 const D3DDEV_CREATE_TEXTURE: usize = 23;
 const D3DDEV_SET_TEXTURE: usize = 65;
 const D3DDEV_END_SCENE: usize = 42;
@@ -59,12 +60,25 @@ static ORIG_END_SCENE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_PRESENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_LOCK_RECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_UNLOCK_RECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_RESET: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Load an original method pointer (lock-free).
 macro_rules! orig {
     ($slot:ident) => {
         $slot.load(Ordering::Acquire)
     };
+}
+
+/// Embedded marker so the host GUI can tell our proxy apart from a game's real
+/// `d3d9.dll` before backing anything up.
+pub static TEXMOD2_MARKER: [u8; 17] = *b"TEXMOD2PROXYMARK\0";
+
+/// Exported only to keep [`TEXMOD2_MARKER`] in the image (a cdylib keeps its
+/// exported symbols, so the marker bytes can't be stripped).
+#[export_name = "TexMod2Marker"]
+#[allow(non_snake_case)]
+pub extern "system" fn TexMod2Marker() -> *const u8 {
+    TEXMOD2_MARKER.as_ptr()
 }
 
 struct LockRec {
@@ -568,7 +582,8 @@ fn save_texture(dir: &str, hash: u32, w: u32, h: u32, fmt: DdsFormat, data: &[u8
     true
 }
 
-fn current_status() -> String {
+/// The overlay text lines and their colours (0xAARRGGBB).
+fn osd_lines() -> Vec<(String, u32)> {
     let st = state_lock();
     let repl = st.replacements.len();
     let total = st.order.len();
@@ -585,12 +600,30 @@ fn current_status() -> String {
         .and_then(|p| st.dims.get(p))
         .map(|&(w, h, _)| (w, h))
         .unwrap_or((0, 0));
-    let filter = if st.filter_drawn { " [drawn]" } else { "" };
-    format!(
-        "TexMod2  {repl} repl | tex {}/{} 0x{hash:08X} {w}x{h}{filter}",
-        if total == 0 { 0 } else { sel + 1 },
-        total
-    )
+    let replaced = st.replacements.contains_key(&hash);
+    let filter = if st.filter_drawn { "  [drawn]" } else { "" };
+    vec![
+        (
+            format!("TexMod2   {total} textures   {repl} replacements{filter}"),
+            0xFFFF_FF00,
+        ),
+        (
+            format!(
+                "Selected {}/{}   0x{hash:08X}   {w}x{h}",
+                if total == 0 { 0 } else { sel + 1 },
+                total
+            ),
+            0xFFFF_FFFF,
+        ),
+        (
+            if replaced {
+                "REPLACED".to_string()
+            } else {
+                "not replaced".to_string()
+            },
+            if replaced { 0xFF00_FF00 } else { 0xFF80_8080 },
+        ),
+    ]
 }
 
 // --- exports ---------------------------------------------------------------
@@ -761,6 +794,8 @@ unsafe fn patch_device_vtable(vt: *mut *mut c_void, st: &mut State) {
     ORIG_END_SCENE.store(old, Ordering::Release);
     let old = win32::patch_slot(vt, D3DDEV_PRESENT, hook_present as *mut c_void);
     ORIG_PRESENT.store(old, Ordering::Release);
+    let old = win32::patch_slot(vt, D3DDEV_RESET, hook_reset as *mut c_void);
+    ORIG_RESET.store(old, Ordering::Release);
     st.hooked_device_vt = vt as usize;
     start_vtable_monitor(vt);
 }
@@ -775,7 +810,7 @@ unsafe fn start_vtable_monitor(vt: *mut *mut c_void) {
         let base = vt as usize;
         std::thread::spawn(move || {
             let vt = base as *mut *mut c_void;
-            let watch: [(usize, *mut c_void, &str); 4] = [
+            let watch: [(usize, *mut c_void, &str); 5] = [
                 (
                     D3DDEV_CREATE_TEXTURE,
                     hook_create_texture as *mut c_void,
@@ -788,9 +823,10 @@ unsafe fn start_vtable_monitor(vt: *mut *mut c_void) {
                 ),
                 (D3DDEV_END_SCENE, hook_end_scene as *mut c_void, "end-scene"),
                 (D3DDEV_PRESENT, hook_present as *mut c_void, "present"),
+                (D3DDEV_RESET, hook_reset as *mut c_void, "reset"),
             ];
-            let mut last: [usize; 4] = watch.map(|(_, w, _)| w as usize);
-            let mut rehooks: [u32; 4] = [0; 4];
+            let mut last: [usize; 5] = watch.map(|(_, w, _)| w as usize);
+            let mut rehooks: [u32; 5] = [0; 5];
             append_log(&format!("# vtmon start vt={vt:p}"));
             for (slot, _, name) in watch {
                 let cur = vt.add(slot).read();
@@ -838,6 +874,7 @@ unsafe fn rehook_slot(vt: *mut *mut c_void, slot: usize, hook: *mut c_void) -> *
         D3DDEV_SET_TEXTURE => &ORIG_SET_TEXTURE,
         D3DDEV_END_SCENE => &ORIG_END_SCENE,
         D3DDEV_PRESENT => &ORIG_PRESENT,
+        D3DDEV_RESET => &ORIG_RESET,
         _ => return displaced,
     };
     target.store(displaced, Ordering::Release);
@@ -1053,8 +1090,8 @@ extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
     let f: extern "system" fn(*mut c_void) -> HRESULT = unsafe { std::mem::transmute(orig) };
     let hr = f(this);
     if state_lock().osd {
-        let text = current_status();
-        unsafe { draw_osd(this, &text) };
+        let lines = osd_lines();
+        unsafe { draw_osd(this, &lines) };
     }
     hr
 }
@@ -1083,6 +1120,35 @@ extern "system" fn hook_present(
         *const c_void,
     ) -> HRESULT = unsafe { std::mem::transmute(orig) };
     f(this, src, dst, hwnd, dirty)
+}
+
+extern "system" fn hook_reset(this: *mut c_void, params: *mut c_void) -> HRESULT {
+    let orig = orig!(ORIG_RESET);
+    if orig.is_null() {
+        return -1;
+    }
+    let f: extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
+        unsafe { std::mem::transmute(orig) };
+    let hr = f(this, params);
+    if hr == S_OK {
+        // Default-pool resources are lost across a reset: drop cached replacement
+        // textures and the overlay font so they are rebuilt, and forget hashes so
+        // re-created textures are re-hashed.
+        let mut st = state_lock();
+        st.font = std::ptr::null_mut();
+        st.cache.clear();
+        st.test_cache.clear();
+        st.hashes.clear();
+        st.locks.clear();
+        st.uploads.clear();
+        st.dims.clear();
+        st.order.clear();
+        st.seen.clear();
+        st.drawn.clear();
+        st.sel = 0;
+        append_log("proxy: device reset");
+    }
+    hr
 }
 
 /// Solid-colour replacement for `texture`'s dimensions, cached by (w, h).
@@ -1299,8 +1365,8 @@ unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
     }
 }
 
-/// Draw a status line in the top-left corner (overlay).
-unsafe fn draw_osd(device: *mut c_void, text: &str) {
+/// Draw the overlay's text lines in the top-left corner.
+unsafe fn draw_osd(device: *mut c_void, lines: &[(String, u32)]) {
     let font = ensure_font(device);
     if font.is_null() {
         return;
@@ -1314,20 +1380,23 @@ unsafe fn draw_osd(device: *mut c_void, text: &str) {
         u32,
         u32,
     ) -> i32 = std::mem::transmute(*win32::vtable_of(font).add(ID3DXFONT_DRAWTEXTA));
-    let mut s: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
-    let mut rect = Rect {
-        left: 10,
-        top: 10,
-        right: 600,
-        bottom: 40,
-    };
-    draw_text(
-        font,
-        std::ptr::null_mut(),
-        s.as_mut_ptr(),
-        -1,
-        &mut rect,
-        0,
-        0xFFFF_FF00,
-    );
+    for (i, (text, color)) in lines.iter().enumerate() {
+        let mut s: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
+        let top = 10 + (i as i32) * 18;
+        let mut rect = Rect {
+            left: 10,
+            top,
+            right: 640,
+            bottom: top + 18,
+        };
+        draw_text(
+            font,
+            std::ptr::null_mut(),
+            s.as_mut_ptr(),
+            -1,
+            &mut rect,
+            0,
+            *color,
+        );
+    }
 }

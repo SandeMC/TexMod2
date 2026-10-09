@@ -107,6 +107,15 @@ mod app {
         }
     }
 
+    /// True if `path` contains the TexMod2 proxy marker (i.e. it is our own DLL,
+    /// not a game's real `d3d9.dll`).
+    fn contains_marker(path: &Path) -> bool {
+        const MARKER: &[u8] = b"TEXMOD2PROXYMARK";
+        std::fs::read(path)
+            .map(|b| b.windows(MARKER.len()).any(|w| w == MARKER))
+            .unwrap_or(false)
+    }
+
     /// True if `path` is a 32-bit (i386) PE image. The game is 32-bit, so a
     /// 64-bit DLL (e.g. the host `target\debug|release` build) must never be used.
     fn is_32bit_dll(path: &Path) -> bool {
@@ -410,11 +419,9 @@ mod app {
             self.dirty_cfg = true;
 
             let target = dir.join("d3d9.dll");
-            if target.exists() {
-                let bak = dir.join("d3d9.dll.texmod2-backup");
-                if !bak.exists() {
-                    std::fs::rename(&target, &bak).map_err(|e| e.to_string())?;
-                }
+            let bak = dir.join("d3d9.dll.texmod2-backup");
+            if target.exists() && !contains_marker(&target) && !bak.exists() {
+                std::fs::rename(&target, &bak).map_err(|e| e.to_string())?;
             }
             std::fs::copy(&proxy, &target).map_err(|e| e.to_string())?;
             glog(&format!("install: ok {}", target.display()));

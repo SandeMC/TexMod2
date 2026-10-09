@@ -22,7 +22,9 @@ mod proxy;
 mod win32;
 
 #[cfg(windows)]
-pub use proxy::{set_replacements, Direct3DCreate9, Direct3DCreate9Ex};
+pub use proxy::{
+    set_packages, set_replacements, Direct3DCreate9, Direct3DCreate9Ex, TexMod2Marker,
+};
 
 /// True when the crate was built without the Windows backend.
 #[cfg(not(windows))]
