@@ -37,24 +37,35 @@ type Games = Arc<Mutex<Vec<GameHandle>>>;
 /// A running pipe server.
 pub struct Server {
     games: Games,
+    /// Messages sent to every client immediately after `Welcome`, so a game gets
+    /// the current packages/settings at handshake (before it binds textures).
+    greeting: Arc<Mutex<Vec<ServerMessage>>>,
 }
 
 impl Server {
     /// Bind `\\.\pipe\<pipe_name>` and start accepting connections.
     pub fn start(pipe_name: &str) -> std::io::Result<Self> {
         let games: Games = Arc::new(Mutex::new(Vec::new()));
+        let greeting: Arc<Mutex<Vec<ServerMessage>>> = Arc::new(Mutex::new(Vec::new()));
         let listener = PipeListener::bind(pipe_name)?;
         let games_for_thread = games.clone();
+        let greeting_for_thread = greeting.clone();
         std::thread::spawn(move || loop {
             match listener.accept() {
                 Ok(stream) => {
                     let games = games_for_thread.clone();
-                    std::thread::spawn(move || handle_client(stream, games));
+                    let greeting = greeting_for_thread.clone();
+                    std::thread::spawn(move || handle_client(stream, games, greeting));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(500)),
             }
         });
-        Ok(Self { games })
+        Ok(Self { games, greeting })
+    }
+
+    /// Set the messages sent to each client right after `Welcome`.
+    pub fn set_greeting(&self, msgs: Vec<ServerMessage>) {
+        *lock(&self.greeting) = msgs;
     }
 
     /// Snapshot of currently connected games.
@@ -75,7 +86,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn handle_client(mut stream: PipeStream, games: Games) {
+fn handle_client(mut stream: PipeStream, games: Games, greeting: Arc<Mutex<Vec<ServerMessage>>>) {
     let (pid, exe) = match read_frame::<ClientMessage, _>(&mut stream) {
         Ok(Some(ClientMessage::Hello { pid, exe, .. })) => (pid, exe),
         _ => return,
@@ -89,6 +100,15 @@ fn handle_client(mut stream: PipeStream, games: Games) {
     .is_err()
     {
         return;
+    }
+
+    // Deliver the current packages/settings immediately, before the game binds
+    // its textures.
+    let initial: Vec<ServerMessage> = lock(&greeting).clone();
+    for msg in &initial {
+        if write_frame(&mut stream, msg).is_err() {
+            return;
+        }
     }
 
     let (tx, rx) = mpsc::channel::<ServerMessage>();

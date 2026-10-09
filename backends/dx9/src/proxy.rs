@@ -183,6 +183,38 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
     }
 }
 
+/// Read the given `.tpf` packages and build the replacement map locally, so the
+/// texture bytes never cross the IPC pipe. Runs on the IPC thread; the first
+/// package wins on hash conflicts.
+pub fn set_packages(paths: Vec<String>) {
+    let mut map: HashMap<u32, Vec<u8>> = HashMap::new();
+    for p in &paths {
+        let Ok(reader) = texmod_core::tpf::TpfReader::open_file(std::path::Path::new(p)) else {
+            append_log(&format!("proxy: set_packages cannot open {p}"));
+            continue;
+        };
+        let defs = match reader.def_text() {
+            Ok(Some(text)) => texmod_core::def::parse(&text).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for d in defs {
+            let name = texmod_core::tpf::normalize_entry_name(&d.path);
+            if let Ok(Some(entry)) = reader.read(&name) {
+                map.entry(d.hash).or_insert(entry.data);
+            }
+        }
+    }
+    append_log(&format!(
+        "proxy: set_packages files={} entries={}",
+        paths.len(),
+        map.len()
+    ));
+    let mut st = state_lock();
+    st.replacements = map;
+    st.cache.clear();
+    HAS_REPLACEMENTS.store(!st.replacements.is_empty(), Ordering::Release);
+}
+
 /// Directory of the running executable (the game folder), used as the default
 /// home for diagnostic output so it lands somewhere writable.
 fn game_dir() -> Option<String> {

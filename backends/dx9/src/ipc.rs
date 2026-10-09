@@ -106,6 +106,7 @@ fn msg_name(m: &ServerMessage) -> String {
         ServerMessage::SetReplacements { replacements } => {
             format!("SetReplacements({})", replacements.len())
         }
+        ServerMessage::SetPackages { paths } => format!("SetPackages({})", paths.len()),
         ServerMessage::SetFlags { .. } => "SetFlags".into(),
         ServerMessage::SetLogging { .. } => "SetLogging".into(),
         ServerMessage::SetTestPattern { enabled } => format!("SetTestPattern({enabled})"),
@@ -117,6 +118,7 @@ fn msg_name(m: &ServerMessage) -> String {
 fn handle(msg: ServerMessage) {
     match msg {
         ServerMessage::SetReplacements { replacements } => proxy::set_replacements(replacements),
+        ServerMessage::SetPackages { paths } => proxy::set_packages(paths),
         ServerMessage::SetFlags {
             filter_drawn,
             replace_overlay,

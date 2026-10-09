@@ -52,6 +52,9 @@ pub enum ServerMessage {
     Welcome { protocol: u32 },
     /// Replace the full replacement set (order matters: first wins).
     SetReplacements { replacements: Vec<Replacement> },
+    /// Read these `.tpf` packages on the backend side (avoids shipping hundreds
+    /// of MB of texture data over the IPC pipe). Order = priority, first wins.
+    SetPackages { paths: Vec<String> },
     /// Configure capture/logging behaviour.
     SetLogging {
         enabled: bool,

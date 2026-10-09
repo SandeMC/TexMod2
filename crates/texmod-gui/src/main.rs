@@ -23,13 +23,12 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(feature = "gui")]
 mod app {
-    use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{channel, Receiver, Sender};
 
     use serde::{Deserialize, Serialize};
     use texmod_core::def::{self, DefEntry};
-    use texmod_core::protocol::{Replacement, ServerMessage};
+    use texmod_core::protocol::ServerMessage;
     use texmod_core::tpf;
 
     #[derive(PartialEq, Eq, Clone, Copy)]
@@ -108,20 +107,6 @@ mod app {
         }
     }
 
-    fn server_msg_name(m: &ServerMessage) -> String {
-        match m {
-            ServerMessage::SetReplacements { replacements } => {
-                format!("SetReplacements({})", replacements.len())
-            }
-            ServerMessage::SetFlags { .. } => "SetFlags".into(),
-            ServerMessage::SetLogging { .. } => "SetLogging".into(),
-            ServerMessage::SetTestPattern { enabled } => format!("SetTestPattern({enabled})"),
-            ServerMessage::Reload => "Reload".into(),
-            ServerMessage::Bye => "Bye".into(),
-            ServerMessage::Welcome { .. } => "Welcome".into(),
-        }
-    }
-
     /// True if `path` is a 32-bit (i386) PE image. The game is 32-bit, so a
     /// 64-bit DLL (e.g. the host `target\debug|release` build) must never be used.
     fn is_32bit_dll(path: &Path) -> bool {
@@ -189,32 +174,6 @@ mod app {
         })
     }
 
-    /// Read every enabled package's textures and build the replacement set.
-    /// First package wins on hash conflicts (top of the list).
-    fn build_replacements(packages: &[LoadedPackage]) -> Vec<Replacement> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for p in packages.iter().filter(|p| p.enabled) {
-            let Ok(reader) = tpf::TpfReader::open_file(&p.path) else {
-                continue;
-            };
-            for d in &p.defs {
-                if !seen.insert(d.hash) {
-                    continue;
-                }
-                let name = tpf::normalize_entry_name(&d.path);
-                if let Ok(Some(entry)) = reader.read(&name) {
-                    out.push(Replacement {
-                        hash: d.hash,
-                        name: entry.name,
-                        dds: entry.data,
-                    });
-                }
-            }
-        }
-        out
-    }
-
     enum LoadMsg {
         Ok(Box<LoadedPackage>),
         Err(String),
@@ -245,15 +204,10 @@ mod app {
         // async
         load_tx: Sender<LoadMsg>,
         load_rx: Receiver<LoadMsg>,
-        apply_tx: Sender<Vec<Replacement>>,
-        apply_rx: Receiver<Vec<Replacement>>,
         pending_loads: usize,
-        applying: bool,
-        /// A Play was requested but we're waiting for the replacement set to be
-        /// built before launching the game.
-        pending_play: bool,
-        applied: Vec<Replacement>,
-        dirty: bool,
+        /// The greeting (packages + settings) needs re-sending.
+        greeting_dirty: bool,
+        /// Saved config needs writing.
         dirty_cfg: bool,
         last_games: usize,
         inited: bool,
@@ -266,7 +220,6 @@ mod app {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| cfg.proxy_path.clone());
             let (load_tx, load_rx) = channel();
-            let (apply_tx, apply_rx) = channel();
             Self {
                 mode: Mode::Package,
                 packages: Vec::new(),
@@ -298,13 +251,8 @@ mod app {
                 build_out: String::new(),
                 load_tx,
                 load_rx,
-                apply_tx,
-                apply_rx,
                 pending_loads: 0,
-                applying: false,
-                pending_play: false,
-                applied: Vec::new(),
-                dirty: true,
+                greeting_dirty: true,
                 dirty_cfg: false,
                 last_games: 0,
                 inited: false,
@@ -312,9 +260,7 @@ mod app {
         }
 
         fn busy(&self) -> Option<String> {
-            if self.applying {
-                Some("Applying mods…".into())
-            } else if self.pending_loads > 0 {
+            if self.pending_loads > 0 {
                 Some(format!("Loading {} package(s)…", self.pending_loads))
             } else {
                 None
@@ -390,51 +336,44 @@ mod app {
             self.spawn_load(path, true);
         }
 
-        fn apply_to_games(&mut self) {
-            if self.applying {
-                return;
-            }
-            if !self.packages.iter().any(|p| p.enabled) {
-                self.status = "No enabled packages to apply.".into();
-                return;
-            }
-            let pkgs = self.packages.clone();
-            let tx = self.apply_tx.clone();
-            self.applying = true;
-            self.status = "Reading texture data…".into();
-            glog("apply: start");
-            std::thread::spawn(move || {
-                let set = build_replacements(&pkgs);
-                let _ = tx.send(set);
-            });
-        }
-
-        fn broadcast(&self, msg: ServerMessage) {
-            glog(&format!("broadcast: {}", server_msg_name(&msg)));
+        /// Build the greeting (enabled package paths + settings) and hand it to
+        /// the server so every game gets it right after `Welcome` — before it
+        /// binds textures — as well as broadcasting it to already-connected games.
+        fn refresh_greeting(&self) {
+            let paths: Vec<String> = self
+                .packages
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.path.display().to_string())
+                .collect();
+            let msgs = vec![
+                ServerMessage::SetPackages { paths },
+                ServerMessage::SetLogging {
+                    enabled: true,
+                    save_all: self.save_all,
+                    output_dir: self.out_dir.clone(),
+                    format: self.format.clone(),
+                    log_key: self.log_key,
+                },
+                ServerMessage::SetFlags {
+                    filter_drawn: self.filter_drawn,
+                    translucent: self.translucent,
+                    replace_overlay: self.replace_overlay,
+                },
+                ServerMessage::SetTestPattern {
+                    enabled: self.test_pattern,
+                },
+            ];
+            glog("greeting: update");
             #[cfg(windows)]
             if let Some(s) = &self.server {
-                s.broadcast(msg);
+                s.set_greeting(msgs.clone());
+                for m in msgs {
+                    s.broadcast(m);
+                }
             }
             #[cfg(not(windows))]
-            let _ = msg;
-        }
-
-        fn push_settings(&self) {
-            self.broadcast(ServerMessage::SetLogging {
-                enabled: true,
-                save_all: self.save_all,
-                output_dir: self.out_dir.clone(),
-                format: self.format.clone(),
-                log_key: self.log_key,
-            });
-            self.broadcast(ServerMessage::SetFlags {
-                filter_drawn: self.filter_drawn,
-                translucent: self.translucent,
-                replace_overlay: self.replace_overlay,
-            });
-            self.broadcast(ServerMessage::SetTestPattern {
-                enabled: self.test_pattern,
-            });
+            let _ = msgs;
         }
 
         fn resolve_game(&self) -> Option<PathBuf> {
@@ -503,14 +442,8 @@ mod app {
                 return;
             }
             self.start_server();
-            // Build the replacement set BEFORE launching so the game receives it
-            // as it boots (TexMod-style), not after its textures are already bound.
-            if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
-                self.pending_play = true;
-                self.apply_to_games();
-                self.status = "Preparing mods… the game will launch when ready.".into();
-                return;
-            }
+            // Make sure the server will greet the game with the current packages.
+            self.refresh_greeting();
             self.spawn_game();
         }
 
@@ -587,7 +520,7 @@ mod app {
                         self.pending_loads = self.pending_loads.saturating_sub(1);
                         self.status = format!("Loaded {} ({} textures)", p.name, p.defs.len());
                         self.packages.push(*p);
-                        self.dirty = true;
+                        self.greeting_dirty = true;
                         self.dirty_cfg = true;
                     }
                     Ok(LoadMsg::Err(e)) => {
@@ -597,39 +530,11 @@ mod app {
                     Err(_) => break,
                 }
             }
-            if let Ok(set) = self.apply_rx.try_recv() {
-                self.applying = false;
-                let n = set.len();
-                glog(&format!("apply: done n={n}"));
-                self.applied = set;
-                self.dirty = false;
-                self.broadcast(ServerMessage::SetReplacements {
-                    replacements: self.applied.clone(),
-                });
-                self.push_settings();
-                self.status = format!("Applied {n} replacements.");
-                if self.pending_play {
-                    self.pending_play = false;
-                    self.spawn_game();
-                }
-            }
         }
 
         fn on_new_games(&mut self, count: usize) {
             if count != self.last_games {
                 glog(&format!("games: {count}"));
-            }
-            if count > self.last_games {
-                // A new game connected: push the current set (build first if needed)
-                // and always push settings (test pattern works without packages).
-                if !self.applied.is_empty() {
-                    self.broadcast(ServerMessage::SetReplacements {
-                        replacements: self.applied.clone(),
-                    });
-                } else if self.packages.iter().any(|p| p.enabled) {
-                    self.dirty = true;
-                }
-                self.push_settings();
             }
             self.last_games = count;
         }
@@ -658,7 +563,8 @@ mod app {
                     self.play();
                 }
                 if ui.button("Apply now").clicked() {
-                    self.apply_to_games();
+                    self.refresh_greeting();
+                    self.status = "Re-sent packages and settings.".into();
                 }
                 if ui
                     .add_enabled(can_play, egui::Button::new("Install proxy"))
@@ -688,13 +594,11 @@ mod app {
             if ui
                 .checkbox(
                     &mut self.test_pattern,
-                    "Test pattern: replace all textures with magenta",
+                    "Test pattern: replace all textures with checkerboard",
                 )
                 .changed()
             {
-                self.broadcast(ServerMessage::SetTestPattern {
-                    enabled: self.test_pattern,
-                });
+                self.greeting_dirty = true;
                 self.dirty_cfg = true;
             }
 
@@ -741,24 +645,24 @@ mod app {
             if let Some(i) = move_up {
                 if i > 0 {
                     self.packages.swap(i, i - 1);
-                    self.dirty = true;
+                    self.greeting_dirty = true;
                     self.dirty_cfg = true;
                 }
             }
             if let Some(i) = move_down {
                 if i + 1 < self.packages.len() {
                     self.packages.swap(i, i + 1);
-                    self.dirty = true;
+                    self.greeting_dirty = true;
                     self.dirty_cfg = true;
                 }
             }
             if let Some(i) = remove {
                 self.packages.remove(i);
-                self.dirty = true;
+                self.greeting_dirty = true;
                 self.dirty_cfg = true;
             }
             if toggled {
-                self.dirty = true;
+                self.greeting_dirty = true;
                 self.dirty_cfg = true;
             }
             ui.separator();
@@ -824,7 +728,7 @@ mod app {
             ui.separator();
             ui.label("In-game keys: numpad +/- select, * filter, / reset, , reload.");
             if ui.button("Apply logging settings").clicked() {
-                self.push_settings();
+                self.refresh_greeting();
                 self.status = "Logging settings pushed.".into();
             }
         }
@@ -885,13 +789,11 @@ mod app {
             {
                 let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
                 self.on_new_games(games.len());
-                if !games.is_empty()
-                    && !self.applying
-                    && (self.dirty || self.applied.is_empty())
-                    && self.packages.iter().any(|p| p.enabled)
-                {
-                    self.apply_to_games();
-                }
+            }
+
+            if self.greeting_dirty {
+                self.refresh_greeting();
+                self.greeting_dirty = false;
             }
 
             if self.dirty_cfg {
