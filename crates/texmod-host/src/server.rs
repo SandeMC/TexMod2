@@ -36,12 +36,17 @@ struct GameHandle {
 
 type Games = Arc<Mutex<Vec<GameHandle>>>;
 
+/// (hash, width, height, RGBA) preview received from a game.
+type Thumbnail = (u32, u32, u32, Vec<u8>);
+
 /// A running pipe server.
 pub struct Server {
     games: Games,
     /// Messages sent to every client immediately after `Welcome`, so a game gets
     /// the current packages/settings at handshake (before it binds textures).
     greeting: Arc<Mutex<Vec<ServerMessage>>>,
+    /// The most recent thumbnail received from any game.
+    thumb: Arc<Mutex<Option<Thumbnail>>>,
 }
 
 impl Server {
@@ -49,20 +54,32 @@ impl Server {
     pub fn start(pipe_name: &str) -> std::io::Result<Self> {
         let games: Games = Arc::new(Mutex::new(Vec::new()));
         let greeting: Arc<Mutex<Vec<ServerMessage>>> = Arc::new(Mutex::new(Vec::new()));
+        let thumb: Arc<Mutex<Option<Thumbnail>>> = Arc::new(Mutex::new(None));
         let listener = PipeListener::bind(pipe_name)?;
         let games_for_thread = games.clone();
         let greeting_for_thread = greeting.clone();
+        let thumb_for_thread = thumb.clone();
         std::thread::spawn(move || loop {
             match listener.accept() {
                 Ok(stream) => {
                     let games = games_for_thread.clone();
                     let greeting = greeting_for_thread.clone();
-                    std::thread::spawn(move || handle_client(stream, games, greeting));
+                    let thumb = thumb_for_thread.clone();
+                    std::thread::spawn(move || handle_client(stream, games, greeting, thumb));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(500)),
             }
         });
-        Ok(Self { games, greeting })
+        Ok(Self {
+            games,
+            greeting,
+            thumb,
+        })
+    }
+
+    /// Take the most recent thumbnail (hash, width, height, RGBA).
+    pub fn take_thumbnail(&self) -> Option<Thumbnail> {
+        lock(&self.thumb).take()
     }
 
     /// Set the messages sent to each client right after `Welcome`.
@@ -97,7 +114,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn handle_client(mut stream: PipeStream, games: Games, greeting: Arc<Mutex<Vec<ServerMessage>>>) {
+fn handle_client(
+    mut stream: PipeStream,
+    games: Games,
+    greeting: Arc<Mutex<Vec<ServerMessage>>>,
+    thumb: Arc<Mutex<Option<Thumbnail>>>,
+) {
     let (pid, exe) = match read_frame::<ClientMessage, _>(&mut stream) {
         Ok(Some(ClientMessage::Hello { pid, exe, .. })) => (pid, exe),
         _ => return,
@@ -174,6 +196,14 @@ fn handle_client(mut stream: PipeStream, games: Games, greeting: Arc<Mutex<Vec<S
                             h.textures.push((hash, width, height, format));
                         }
                     }
+                }
+                Ok(Some(ClientMessage::Thumbnail {
+                    hash,
+                    width,
+                    height,
+                    rgba,
+                })) => {
+                    *lock(&thumb) = Some((hash, width, height, rgba));
                 }
                 Ok(Some(_)) => {}
                 _ => break,

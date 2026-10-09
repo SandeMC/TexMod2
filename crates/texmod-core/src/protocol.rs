@@ -49,6 +49,13 @@ pub enum ClientMessage {
     },
     /// A texture was saved by the backend (logged path).
     Logged { path: String },
+    /// A downscaled RGBA preview of a requested texture.
+    Thumbnail {
+        hash: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +86,10 @@ pub enum ServerMessage {
     SetTestPattern { enabled: bool },
     /// Re-read replacement data from the host.
     Reload,
+    /// Ask the backend for a downscaled RGBA preview of a texture.
+    RequestThumbnail { hash: u32 },
+    /// Ask the backend to save a texture's original data as a DDS.
+    SaveTexture { hash: u32 },
     /// Detach and unload.
     Bye,
 }

@@ -24,7 +24,9 @@ use std::sync::{Mutex, OnceLock};
 
 use texmod_core::hash::texmod_checksum;
 use texmod_core::protocol::{ClientMessage, Replacement};
-use texmod_core::texture::{d3dformat_bits_per_pixel, wrap_dds, DdsFormat};
+use texmod_core::texture::{
+    d3dformat_bits_per_pixel, decode_rgba8, parse_header, wrap_dds, DdsFormat,
+};
 
 use crate::win32::{self, DWORD, HRESULT, S_OK, UINT};
 
@@ -1391,3 +1393,77 @@ unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
 /// disabled until a GDI-based renderer replaces it. The plumbing (`osd_lines`,
 /// the `osd` flag) is kept.
 unsafe fn draw_osd(_device: *mut c_void, _lines: &[(String, u32)]) {}
+
+/// Build the original texture's DDS from the surface bytes we captured.
+fn dds_for_hash(hash: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let st = state_lock();
+    let ptr = st
+        .hashes
+        .iter()
+        .find(|(_, &h)| h == hash)
+        .map(|(&p, _)| p)?;
+    let &(w, h, fmt) = st.dims.get(&ptr)?;
+    let bytes = st.uploads.get(&ptr)?;
+    let df = d3dfmt_to_dds(fmt)?;
+    Some((w, h, wrap_dds(w, h, df, 1, bytes)))
+}
+
+fn downscale(rgba: &[u8], w: u32, h: u32, max: u32) -> (u32, u32, Vec<u8>) {
+    if w <= max && h <= max {
+        return (w, h, rgba.to_vec());
+    }
+    let scale = max as f32 / w.max(h) as f32;
+    let tw = ((w as f32 * scale) as u32).max(1);
+    let th = ((h as f32 * scale) as u32).max(1);
+    let mut out = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        for x in 0..tw {
+            let sx = (x * w / tw).min(w - 1);
+            let sy = (y * h / th).min(h - 1);
+            let si = ((sy * w + sx) * 4) as usize;
+            let di = ((y * tw + x) * 4) as usize;
+            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+        }
+    }
+    (tw, th, out)
+}
+
+/// Send a downscaled RGBA preview of the texture with `hash` (host request).
+pub fn request_thumbnail(hash: u32) {
+    let Some((w, h, dds)) = dds_for_hash(hash) else {
+        append_log(&format!("proxy: thumbnail miss 0x{hash:08X}"));
+        return;
+    };
+    let Ok(info) = parse_header(&dds) else { return };
+    let Ok(rgba) = decode_rgba8(&dds, &info) else {
+        return;
+    };
+    let (tw, th, small) = downscale(&rgba, w, h, 128);
+    crate::ipc::send(ClientMessage::Thumbnail {
+        hash,
+        width: tw,
+        height: th,
+        rgba: small,
+    });
+}
+
+/// Save the original texture with `hash` as a DDS in the output folder.
+pub fn save_texture_by_hash(hash: u32) {
+    let Some((_, _, dds)) = dds_for_hash(hash) else {
+        append_log(&format!("proxy: save miss 0x{hash:08X}"));
+        return;
+    };
+    let dir = state_lock().log_out_dir.clone();
+    if dir.is_empty() {
+        append_log("proxy: save has no output folder");
+        return;
+    }
+    let path = std::path::Path::new(&dir).join(format!("0x{hash:08X}.dds"));
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::write(&path, &dds).is_ok() {
+        append_log(&format!("proxy: saved {}", path.display()));
+        crate::ipc::send(ClientMessage::Logged {
+            path: path.display().to_string(),
+        });
+    }
+}

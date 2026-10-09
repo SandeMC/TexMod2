@@ -249,6 +249,10 @@ mod app {
         build_out: String,
         /// Explorer search filter.
         search: String,
+        /// Currently selected texture hash (explorer).
+        selected_tex: Option<u32>,
+        /// Preview texture for the selected hash.
+        preview: Option<egui::TextureHandle>,
         // async
         load_tx: Sender<LoadMsg>,
         load_rx: Receiver<LoadMsg>,
@@ -298,6 +302,8 @@ mod app {
                 build_comment: String::new(),
                 build_out: String::new(),
                 search: String::new(),
+                selected_tex: None,
+                preview: None,
                 load_tx,
                 load_rx,
                 pending_loads: 0,
@@ -780,11 +786,21 @@ mod app {
             }
         }
 
+        /// Send a message to all connected games.
+        fn send_to_games(&self, msg: ServerMessage) {
+            #[cfg(windows)]
+            if let Some(s) = &self.server {
+                s.broadcast(msg);
+            }
+            #[cfg(not(windows))]
+            let _ = msg;
+        }
+
         fn textures_mode(&mut self, ui: &mut egui::Ui) {
             #[cfg(windows)]
             {
                 let games = self.server.as_ref().map(|s| s.games()).unwrap_or_default();
-                let Some(game) = games.first() else {
+                let Some(game) = games.first().cloned() else {
                     ui.label("No game connected. Press Play.");
                     return;
                 };
@@ -798,8 +814,25 @@ mod app {
                     ui.label("Search:");
                     ui.text_edit_singleline(&mut self.search);
                 });
+                if let Some(hash) = self.selected_tex {
+                    ui.horizontal(|ui| {
+                        if let Some(tex) = &self.preview {
+                            ui.image((tex.id(), egui::vec2(128.0, 128.0)));
+                        } else {
+                            ui.label("(loading preview…)");
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(format!("Selected 0x{hash:08X}"));
+                            if ui.button("Extract as DDS").clicked() {
+                                self.send_to_games(ServerMessage::SaveTexture { hash });
+                                self.status = format!("Extract requested for 0x{hash:08X}");
+                            }
+                        });
+                    });
+                }
                 ui.separator();
                 let filter = self.search.to_lowercase();
+                let mut clicked: Option<u32> = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("texgrid").striped(true).show(ui, |ui| {
                         ui.strong("Hash");
@@ -815,13 +848,22 @@ mod app {
                             {
                                 continue;
                             }
-                            ui.label(hs);
+                            let selected = self.selected_tex == Some(*hash);
+                            if ui.selectable_label(selected, &hs).clicked() {
+                                clicked = Some(*hash);
+                            }
                             ui.label(size);
                             ui.label(fmt_name(*fmt));
                             ui.end_row();
                         }
                     });
                 });
+                if let Some(hash) = clicked {
+                    self.selected_tex = Some(hash);
+                    self.preview = None;
+                    self.send_to_games(ServerMessage::RequestThumbnail { hash });
+                    self.status = format!("Preview requested for 0x{hash:08X}");
+                }
             }
             #[cfg(not(windows))]
             ui.label("The texture explorer is Windows-only in v1.");
@@ -878,6 +920,17 @@ mod app {
             }
 
             self.poll_async();
+
+            #[cfg(windows)]
+            {
+                let thumb = self.server.as_ref().and_then(|s| s.take_thumbnail());
+                if let Some((_hash, w, h, rgba)) = thumb {
+                    let img =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    self.preview =
+                        Some(ctx.load_texture("tex_preview", img, egui::TextureOptions::LINEAR));
+                }
+            }
 
             #[cfg(windows)]
             {
