@@ -249,6 +249,9 @@ mod app {
         apply_rx: Receiver<Vec<Replacement>>,
         pending_loads: usize,
         applying: bool,
+        /// A Play was requested but we're waiting for the replacement set to be
+        /// built before launching the game.
+        pending_play: bool,
         applied: Vec<Replacement>,
         dirty: bool,
         dirty_cfg: bool,
@@ -299,6 +302,7 @@ mod app {
                 apply_rx,
                 pending_loads: 0,
                 applying: false,
+                pending_play: false,
                 applied: Vec::new(),
                 dirty: true,
                 dirty_cfg: false,
@@ -494,15 +498,27 @@ mod app {
         }
 
         fn play(&mut self) {
+            if self.resolve_game().is_none() {
+                self.status = "Add a game executable first (Add game…).".into();
+                return;
+            }
+            self.start_server();
+            // Build the replacement set BEFORE launching so the game receives it
+            // as it boots (TexMod-style), not after its textures are already bound.
+            if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
+                self.pending_play = true;
+                self.apply_to_games();
+                self.status = "Preparing mods… the game will launch when ready.".into();
+                return;
+            }
+            self.spawn_game();
+        }
+
+        fn spawn_game(&mut self) {
             let Some(exe) = self.resolve_game() else {
                 self.status = "Add a game executable first (Add game…).".into();
                 return;
             };
-            self.start_server();
-            // Ensure a set exists before the game connects.
-            if self.applied.is_empty() && self.packages.iter().any(|p| p.enabled) {
-                self.apply_to_games();
-            }
             match self.install_proxy() {
                 Ok(t) => self.status = format!("Proxy installed at {}. Launching…", t.display()),
                 Err(e) => {
@@ -592,6 +608,10 @@ mod app {
                 });
                 self.push_settings();
                 self.status = format!("Applied {n} replacements.");
+                if self.pending_play {
+                    self.pending_play = false;
+                    self.spawn_game();
+                }
             }
         }
 
