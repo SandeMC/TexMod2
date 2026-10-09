@@ -440,7 +440,7 @@ fn save_selected(st: &State) {
         return;
     };
     if let Some(df) = d3dfmt_to_dds(fmt) {
-        let _ = save_texture(&st.log_out_dir, hash, w, h, df, bytes);
+        let _ = save_captured_texture(&st.log_out_dir, hash, w, h, df, bytes);
     }
 }
 
@@ -567,7 +567,14 @@ fn d3dfmt_to_dds(fmt: u32) -> Option<DdsFormat> {
 }
 
 /// Write a captured surface as a DDS and append a `texmod.log` line.
-fn save_texture(dir: &str, hash: u32, w: u32, h: u32, fmt: DdsFormat, data: &[u8]) -> bool {
+fn save_captured_texture(
+    dir: &str,
+    hash: u32,
+    w: u32,
+    h: u32,
+    fmt: DdsFormat,
+    data: &[u8],
+) -> bool {
     use std::io::Write;
     use std::path::Path;
     if dir.is_empty() {
@@ -1035,7 +1042,7 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                     if st.log_enabled && st.log_save_all && !st.saved.contains(&hash) {
                         if let Some(df) = d3dfmt_to_dds(fmt) {
                             let out = st.log_out_dir.clone();
-                            if save_texture(&out, hash, w, h, df, hashed) {
+                            if save_captured_texture(&out, hash, w, h, df, hashed) {
                                 st.saved.insert(hash);
                             }
                         }
@@ -1447,23 +1454,79 @@ pub fn request_thumbnail(hash: u32) {
     });
 }
 
-/// Save the original texture with `hash` as a DDS in the output folder.
-pub fn save_texture_by_hash(hash: u32) {
-    let Some((_, _, dds)) = dds_for_hash(hash) else {
-        append_log(&format!("proxy: save miss 0x{hash:08X}"));
-        return;
+/// Encode a texture's original DDS into `format` bytes (or the raw DDS).
+fn encode_surface(dds: &[u8], format: &str) -> Option<Vec<u8>> {
+    if format.eq_ignore_ascii_case("dds") {
+        return Some(dds.to_vec());
+    }
+    let info = parse_header(dds).ok()?;
+    let rgba = decode_rgba8(dds, &info).ok()?;
+    let img = image::RgbaImage::from_raw(info.width, info.height, rgba)?;
+    let fmt = match format.to_lowercase().as_str() {
+        "png" => image::ImageFormat::Png,
+        "bmp" => image::ImageFormat::Bmp,
+        "tga" => image::ImageFormat::Tga,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        _ => return Some(dds.to_vec()),
     };
-    let dir = state_lock().log_out_dir.clone();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut buf, fmt)
+        .ok()?;
+    Some(buf.into_inner())
+}
+
+fn ext_for(format: &str) -> &'static str {
+    match format.to_lowercase().as_str() {
+        "png" => "png",
+        "bmp" => "bmp",
+        "tga" => "tga",
+        "jpg" | "jpeg" => "jpg",
+        _ => "dds",
+    }
+}
+
+fn write_texture(hash: u32, format: &str, dir: &str) -> bool {
     if dir.is_empty() {
-        append_log("proxy: save has no output folder");
-        return;
+        return false;
     }
-    let path = std::path::Path::new(&dir).join(format!("0x{hash:08X}.dds"));
-    let _ = std::fs::create_dir_all(&dir);
-    if std::fs::write(&path, &dds).is_ok() {
-        append_log(&format!("proxy: saved {}", path.display()));
+    let Some((_, _, dds)) = dds_for_hash(hash) else {
+        return false;
+    };
+    let Some(bytes) = encode_surface(&dds, format) else {
+        return false;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let path = std::path::Path::new(dir).join(format!("0x{hash:08X}.{}", ext_for(format)));
+    std::fs::write(&path, &bytes).is_ok()
+}
+
+/// Save one texture in `format` into `dir`.
+pub fn save_texture(hash: u32, format: &str, dir: &str) {
+    if write_texture(hash, format, dir) {
+        append_log(&format!("proxy: saved 0x{hash:08X}.{}", ext_for(format)));
         crate::ipc::send(ClientMessage::Logged {
-            path: path.display().to_string(),
+            path: format!("{dir}\\0x{hash:08X}.{}", ext_for(format)),
         });
+    } else {
+        append_log(&format!("proxy: save miss 0x{hash:08X}"));
     }
+}
+
+/// Save every tracked texture that has surface data, in `format`, into `dir`.
+pub fn save_all(format: &str, dir: &str) {
+    let hashes: Vec<u32> = {
+        let st = state_lock();
+        st.uploads
+            .keys()
+            .filter_map(|p| st.hashes.get(p).copied())
+            .collect()
+    };
+    let mut n = 0usize;
+    for h in hashes {
+        if write_texture(h, format, dir) {
+            n += 1;
+        }
+    }
+    append_log(&format!("proxy: save_all {n} -> {dir}"));
 }

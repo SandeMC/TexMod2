@@ -88,8 +88,15 @@ pub enum ServerMessage {
     Reload,
     /// Ask the backend for a downscaled RGBA preview of a texture.
     RequestThumbnail { hash: u32 },
-    /// Ask the backend to save a texture's original data as a DDS.
-    SaveTexture { hash: u32 },
+    /// Ask the backend to save a texture's original data in `format` (dds/png/
+    /// bmp/tga/jpg) into `dir`.
+    SaveTexture {
+        hash: u32,
+        format: String,
+        dir: String,
+    },
+    /// Save every tracked texture (that has surface data) in `format` into `dir`.
+    SaveAll { format: String, dir: String },
     /// Detach and unload.
     Bye,
 }

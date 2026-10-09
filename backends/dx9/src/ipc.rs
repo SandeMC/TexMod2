@@ -111,7 +111,8 @@ fn msg_name(m: &ServerMessage) -> String {
         ServerMessage::SetLogging { .. } => "SetLogging".into(),
         ServerMessage::SetTestPattern { enabled } => format!("SetTestPattern({enabled})"),
         ServerMessage::RequestThumbnail { hash } => format!("RequestThumbnail(0x{hash:08X})"),
-        ServerMessage::SaveTexture { hash } => format!("SaveTexture(0x{hash:08X})"),
+        ServerMessage::SaveTexture { hash, .. } => format!("SaveTexture(0x{hash:08X})"),
+        ServerMessage::SaveAll { .. } => "SaveAll".into(),
         ServerMessage::Reload => "Reload".into(),
         ServerMessage::Bye => "Bye".into(),
     }
@@ -135,7 +136,10 @@ fn handle(msg: ServerMessage) {
         } => proxy::set_logging(enabled, save_all, output_dir, log_key),
         ServerMessage::SetTestPattern { enabled } => proxy::set_test_pattern(enabled),
         ServerMessage::RequestThumbnail { hash } => proxy::request_thumbnail(hash),
-        ServerMessage::SaveTexture { hash } => proxy::save_texture_by_hash(hash),
+        ServerMessage::SaveTexture { hash, format, dir } => {
+            proxy::save_texture(hash, &format, &dir)
+        }
+        ServerMessage::SaveAll { format, dir } => proxy::save_all(&format, &dir),
         ServerMessage::Bye | ServerMessage::Welcome { .. } | ServerMessage::Reload => {}
     }
 }

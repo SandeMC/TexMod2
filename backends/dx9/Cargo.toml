@@ -13,3 +13,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 texmod-core = { path = "../../crates/texmod-core" }
 texmod-host = { path = "../../crates/texmod-host" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
