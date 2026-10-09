@@ -79,7 +79,7 @@ mod app {
                 save_all: false,
                 filter_drawn: false,
                 translucent: false,
-                replace_overlay: true,
+                replace_overlay: false,
                 log_key: 0,
                 test_pattern: false,
             }

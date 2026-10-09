@@ -70,6 +70,8 @@ unsafe fn slot(obj: *mut c_void, i: usize) -> *mut c_void {
 
 fn main() {
     unsafe {
+        // Exercise the in-game overlay in this harness too.
+        std::env::set_var("TEXMOD2_OSD", "1");
         let d3d9 = Direct3DCreate9(0x20); // D3D_SDK_VERSION
         println!("Direct3DCreate9 -> {d3d9:?}");
         if d3d9.is_null() {
@@ -119,11 +121,11 @@ fn main() {
             println!("SetTexture hr={:#010X}", set_tex(dev, 0, tex));
         }
 
+        let begin_scene: NoArgFn = std::mem::transmute(slot(dev, 41));
+        println!("BeginScene hr={:#010X}", begin_scene(dev));
+
         let end_scene: EndSceneFn = std::mem::transmute(slot(dev, 42));
         println!("EndScene hr={:#010X}", end_scene(dev));
-
-        let clear: NoArgFn = std::mem::transmute(slot(dev, 41));
-        let _ = clear(dev); // BeginScene (harmless)
 
         let present: PresentFn = std::mem::transmute(slot(dev, 17));
         println!(

@@ -42,6 +42,7 @@ const D3DDEV_PRESENT: usize = 17;
 const D3DTEX_LOCK_RECT: usize = 19;
 const D3DTEX_UNLOCK_RECT: usize = 20;
 
+#[allow(dead_code)]
 const ID3DXFONT_DRAWTEXTA: usize = 9;
 
 #[repr(C)]
@@ -132,6 +133,7 @@ struct State {
     test_cache: HashMap<(u32, u32), *mut c_void>,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 struct Rect {
     left: i32,
@@ -262,6 +264,12 @@ fn debug_on() -> bool {
     *ON.get_or_init(|| {
         std::env::var_os("TEXMOD2_DEBUG").is_some() || std::env::var_os("TEXMOD2_HASHLOG").is_some()
     })
+}
+
+/// Force the overlay on regardless of the host flag (for local testing).
+fn osd_forced() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TEXMOD2_OSD").is_some())
 }
 
 /// Always-on, bounded lifecycle log next to the game exe (`texmod2_proxy.log`),
@@ -1094,12 +1102,7 @@ extern "system" fn hook_end_scene(this: *mut c_void) -> HRESULT {
         return -1;
     }
     let f: extern "system" fn(*mut c_void) -> HRESULT = unsafe { std::mem::transmute(orig) };
-    let hr = f(this);
-    if state_lock().osd {
-        let lines = osd_lines();
-        unsafe { draw_osd(this, &lines) };
-    }
-    hr
+    f(this)
 }
 
 extern "system" fn hook_present(
@@ -1125,6 +1128,13 @@ extern "system" fn hook_present(
         *mut c_void,
         *const c_void,
     ) -> HRESULT = unsafe { std::mem::transmute(orig) };
+
+    // Overlay is drawn here, before the present, after the game's EndScene.
+    let osd_on = state_lock().osd || osd_forced();
+    if osd_on {
+        let lines = osd_lines();
+        unsafe { draw_osd(this, &lines) };
+    }
     f(this, src, dst, hwnd, dirty)
 }
 
@@ -1288,6 +1298,7 @@ fn d3dx_create_from_memory() -> *mut c_void {
     }) as *mut c_void
 }
 
+#[allow(dead_code)]
 fn d3dx_create_font() -> *mut c_void {
     static PTR: OnceLock<usize> = OnceLock::new();
     *PTR.get_or_init(|| {
@@ -1317,6 +1328,7 @@ fn d3dx_module() -> *mut c_void {
     }) as *mut c_void
 }
 
+#[allow(dead_code)]
 type D3dxCreateFontA = extern "system" fn(
     *mut c_void, // device
     i32,         // height
@@ -1333,6 +1345,7 @@ type D3dxCreateFontA = extern "system" fn(
 ) -> HRESULT;
 
 /// Create the overlay font on first use.
+#[allow(dead_code)]
 unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
     if device.is_null() {
         return std::ptr::null_mut();
@@ -1371,38 +1384,10 @@ unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
     }
 }
 
-/// Draw the overlay's text lines in the top-left corner.
-unsafe fn draw_osd(device: *mut c_void, lines: &[(String, u32)]) {
-    let font = ensure_font(device);
-    if font.is_null() {
-        return;
-    }
-    let draw_text: extern "system" fn(
-        *mut c_void,
-        *mut c_void,
-        *const u8,
-        i32,
-        *mut Rect,
-        u32,
-        u32,
-    ) -> i32 = std::mem::transmute(*win32::vtable_of(font).add(ID3DXFONT_DRAWTEXTA));
-    for (i, (text, color)) in lines.iter().enumerate() {
-        let mut s: Vec<u8> = text.bytes().chain(std::iter::once(0)).collect();
-        let top = 10 + (i as i32) * 18;
-        let mut rect = Rect {
-            left: 10,
-            top,
-            right: 640,
-            bottom: top + 18,
-        };
-        draw_text(
-            font,
-            std::ptr::null_mut(),
-            s.as_mut_ptr(),
-            -1,
-            &mut rect,
-            0,
-            *color,
-        );
-    }
-}
+/// Draw the overlay.
+///
+/// Currently a no-op: the `ID3DXFont::DrawTextA` path crashes the target (it
+/// reproducibly faults inside `tools/d3d9test`), so the in-game overlay is
+/// disabled until a GDI-based renderer replaces it. The plumbing (`osd_lines`,
+/// the `osd` flag) is kept.
+unsafe fn draw_osd(_device: *mut c_void, _lines: &[(String, u32)]) {}
