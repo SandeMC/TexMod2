@@ -122,23 +122,28 @@ mod app {
         }
     }
 
-    /// The game is 32-bit, so never use the host (x64) cargo outputs
-    /// (`target\debug|release\texmod_dx9.dll`) as the proxy.
-    fn is_host_build(p: &Path) -> bool {
-        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
-        s.ends_with("target\\debug\\texmod_dx9.dll")
-            || s.ends_with("target\\release\\texmod_dx9.dll")
+    /// True if `path` is a 32-bit (i386) PE image. The game is 32-bit, so a
+    /// 64-bit DLL (e.g. the host `target\debug|release` build) must never be used.
+    fn is_32bit_dll(path: &Path) -> bool {
+        let Ok(b) = std::fs::read(path) else {
+            return false;
+        };
+        if b.len() < 0x40 || &b[0..2] != b"MZ" {
+            return false;
+        }
+        let lfanew = u32::from_le_bytes([b[0x3C], b[0x3D], b[0x3E], b[0x3F]]) as usize;
+        if lfanew + 6 > b.len() || &b[lfanew..lfanew + 4] != b"PE\0\0" {
+            return false;
+        }
+        u16::from_le_bytes([b[lfanew + 4], b[lfanew + 5]]) == 0x014c
     }
 
-    /// First existing *32-bit* proxy DLL: explicit path, next to the GUI exe,
+    /// First existing **32-bit** proxy DLL: explicit path, next to the GUI exe,
     /// then the `i686-pc-windows-msvc` cargo outputs.
     fn resolve_proxy(explicit: &str) -> Option<PathBuf> {
         let mut cands: Vec<PathBuf> = Vec::new();
         if !explicit.is_empty() {
-            let p = PathBuf::from(explicit);
-            if p.exists() && !is_host_build(&p) {
-                cands.push(p);
-            }
+            cands.push(PathBuf::from(explicit));
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(d) = exe.parent() {
@@ -153,7 +158,7 @@ mod app {
         ] {
             cands.push(PathBuf::from(rel));
         }
-        cands.into_iter().find(|p| p.exists())
+        cands.into_iter().find(|p| p.exists() && is_32bit_dll(p))
     }
 
     fn file_name(path: &Path) -> String {
@@ -453,8 +458,11 @@ mod app {
             let exe = self.resolve_game().ok_or("add a game executable first")?;
             let dir = exe.parent().ok_or("game executable has no folder")?;
             let proxy = resolve_proxy(&self.proxy_path).ok_or(
-                "proxy DLL not found — build it with `cargo build -p texmod-dx9`".to_string(),
+                "proxy DLL not found — build it with `cargo build -p texmod-dx9 --target i686-pc-windows-msvc`".to_string(),
             )?;
+            if !is_32bit_dll(&proxy) {
+                return Err(format!("{} is not a 32-bit DLL", proxy.display()));
+            }
             self.proxy_path = proxy.display().to_string();
             self.dirty_cfg = true;
 
