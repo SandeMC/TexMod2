@@ -176,6 +176,10 @@ pub fn set_replacements(replacements: Vec<Replacement>) {
         // Drop cached textures so they are recreated from the new data.
         st.cache.clear();
         HAS_REPLACEMENTS.store(!st.replacements.is_empty(), Ordering::Release);
+        append_log(&format!(
+            "proxy: set_replacements n={}",
+            st.replacements.len()
+        ));
     }
 }
 
@@ -297,6 +301,10 @@ static EV_PRESENT: AtomicU32 = AtomicU32::new(0);
 static EV_CDEV: AtomicU32 = AtomicU32::new(0);
 static EV_TEXREQ: AtomicU32 = AtomicU32::new(0);
 static EV_TEST: AtomicU32 = AtomicU32::new(0);
+static EV_REPL_NOMATCH: AtomicU32 = AtomicU32::new(0);
+static EV_REPL_NOHASH: AtomicU32 = AtomicU32::new(0);
+static EV_REPL_OK: AtomicU32 = AtomicU32::new(0);
+static EV_REPL_FAIL: AtomicU32 = AtomicU32::new(0);
 
 /// `IID_IDirect3DDevice9Ex`.
 #[repr(C)]
@@ -1064,13 +1072,22 @@ fn test_replacement(texture: *mut c_void) -> Option<*mut c_void> {
     Some(created)
 }
 
-/// Build an A8R8G8B8 solid-magenta texture at `w`x`h`.
+/// Build an A8R8G8B8 checkerboard test-pattern texture at `w`x`h`.
 fn solid_replacement(w: u32, h: u32) -> Option<*mut c_void> {
-    let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
-    for px in data.chunks_exact_mut(4) {
-        px.copy_from_slice(&[0xFF, 0x00, 0xFF, 0xFF]); // BGRA magenta
+    let (w, h) = (w as usize, h as usize);
+    let mut data = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let c = if ((x / 32) + (y / 32)) % 2 == 0 {
+                [0xFF, 0x00, 0xFF, 0xFF] // BGRA magenta
+            } else {
+                [0x00, 0xFF, 0xFF, 0xFF] // BGRA yellow
+            };
+            data[i..i + 4].copy_from_slice(&c);
+        }
     }
-    let dds = wrap_dds(w, h, DdsFormat::Rgb32, 1, &data);
+    let dds = wrap_dds(w as u32, h as u32, DdsFormat::Rgb32, 1, &data);
     let device = state_lock().device;
     unsafe { create_texture_from_dds(device, &dds) }
 }
@@ -1083,19 +1100,47 @@ fn replacement_for(texture: *mut c_void) -> Option<*mut c_void> {
     }
     let (hash, device, dds) = {
         let st = state_lock();
-        let hash = *st.hashes.get(&(texture as usize))?;
+        let hash = match st.hashes.get(&(texture as usize)) {
+            Some(&h) => h,
+            None => {
+                count_event(&EV_REPL_NOHASH, "repl: set-texture with no hash yet", 3);
+                return None;
+            }
+        };
         if let Some(&cached) = st.cache.get(&hash) {
             return Some(cached);
         }
-        let dds = st.replacements.get(&hash)?.clone();
-        (hash, st.device, dds)
+        match st.replacements.get(&hash) {
+            Some(dds) => (hash, st.device, dds.clone()),
+            None => {
+                count_event(
+                    &EV_REPL_NOMATCH,
+                    &format!("repl: no match for 0x{hash:08X}"),
+                    5,
+                );
+                return None;
+            }
+        }
     };
     let created = unsafe { create_texture_from_dds(device, &dds) };
-    if let Some(tex) = created {
-        state_lock().cache.insert(hash, tex);
-        Some(tex)
-    } else {
-        None
+    match created {
+        Some(tex) => {
+            count_event(
+                &EV_REPL_OK,
+                &format!("repl: applied 0x{hash:08X} ({} bytes)", dds.len()),
+                10,
+            );
+            state_lock().cache.insert(hash, tex);
+            Some(tex)
+        }
+        None => {
+            count_event(
+                &EV_REPL_FAIL,
+                &format!("repl: CREATE FAILED for 0x{hash:08X} ({} bytes)", dds.len()),
+                10,
+            );
+            None
+        }
     }
 }
 
