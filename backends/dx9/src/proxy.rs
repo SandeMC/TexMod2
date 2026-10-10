@@ -44,6 +44,12 @@ const D3DDEV_SET_RENDER_STATE: usize = 57;
 const D3DDEV_DRAW_PRIMITIVE_UP: usize = 83;
 const D3DDEV_SET_FVF: usize = 89;
 
+/// In-game explorer grid geometry.
+const OVL_COLS: usize = 6;
+const OVL_ROWS: usize = 6;
+const OVL_CELL: f32 = 64.0;
+const OVL_PAD: f32 = 6.0;
+
 const D3DTEX_LOCK_RECT: usize = 19;
 const D3DTEX_UNLOCK_RECT: usize = 20;
 
@@ -132,13 +138,15 @@ struct State {
     filter_drawn: bool,
     /// Configurable log key (0 = VK_RETURN).
     log_key: u32,
-    prev_keys: [bool; 6],
+    prev_keys: [bool; 10],
     /// Last selection reported to the host over IPC.
     last_sent: Option<(u32, u32, u32)>,
     /// Test-pattern textures cached by (width, height).
     test_cache: HashMap<(u32, u32), *mut c_void>,
     /// Overlay thumbnail textures (our own), cached by hash with (tex, w, h).
     ovl_tex: HashMap<u32, (*mut c_void, u32, u32)>,
+    /// First visible cell index in the in-game explorer grid.
+    ovl_first: usize,
 }
 
 #[allow(dead_code)]
@@ -184,10 +192,11 @@ fn state() -> &'static Mutex<State> {
             sel: 0,
             filter_drawn: false,
             log_key: 0,
-            prev_keys: [false; 6],
+            prev_keys: [false; 10],
             last_sent: None,
             test_cache: HashMap::new(),
             ovl_tex: HashMap::new(),
+            ovl_first: 0,
         })
     })
 }
@@ -479,6 +488,39 @@ fn handle_input() {
     };
     if edge(&mut st, 5, log_key) {
         save_selected(&st);
+    }
+
+    // In-game explorer: mouse click selects a cell; PageUp/PageDown scroll.
+    if edge(&mut st, 6, 0x01) {
+        let mut pt = win32::Point { x: 0, y: 0 };
+        let hwnd = unsafe { win32::GetForegroundWindow() };
+        let ok = unsafe { win32::GetCursorPos(&mut pt) } != 0
+            && unsafe { win32::ScreenToClient(hwnd, &mut pt) } != 0;
+        if ok {
+            let cell = OVL_CELL + OVL_PAD;
+            let (fx, fy) = (pt.x as f32, pt.y as f32);
+            if fx >= OVL_PAD && fy >= OVL_PAD {
+                let col = ((fx - OVL_PAD) / cell) as usize;
+                let row = ((fy - OVL_PAD) / cell) as usize;
+                if col < OVL_COLS && row < OVL_ROWS {
+                    let idx = st.ovl_first + row * OVL_COLS + col;
+                    let hashes = unique_hashes(&st);
+                    if idx < hashes.len() {
+                        let h = hashes[idx];
+                        if let Some(op) = st.order.iter().position(|p| st.hashes.get(p) == Some(&h))
+                        {
+                            st.sel = op;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if edge(&mut st, 7, 0x21) {
+        st.ovl_first = st.ovl_first.saturating_sub(OVL_COLS * OVL_ROWS);
+    }
+    if edge(&mut st, 8, 0x22) {
+        st.ovl_first = st.ovl_first.saturating_add(OVL_COLS * OVL_ROWS);
     }
 
     // Report the selection to the host when it changes.
@@ -1179,6 +1221,7 @@ extern "system" fn hook_reset(this: *mut c_void, params: *mut c_void) -> HRESULT
         st.cache.clear();
         st.test_cache.clear();
         st.ovl_tex.clear();
+        st.ovl_first = 0;
         st.hashes.clear();
         st.locks.clear();
         st.uploads.clear();
@@ -1511,7 +1554,7 @@ unsafe fn ovl_texture(device: *mut c_void, hash: u32) -> Option<(*mut c_void, u3
     let (_, _, dds) = dds_for_hash(hash)?;
     let info = parse_header(&dds).ok()?;
     let rgba = decode_rgba8(&dds, &info).ok()?;
-    let (tw, th, px) = downscale(&rgba, info.width, info.height, 128);
+    let (tw, th, px) = downscale(&rgba, info.width, info.height, 64);
     if tw == 0 || th == 0 {
         return None;
     }
@@ -1551,39 +1594,88 @@ unsafe fn ovl_texture(device: *mut c_void, hash: u32) -> Option<(*mut c_void, u3
     Some((tex, tw, th))
 }
 
-/// In-game overlay: the selected texture, green-framed, top-left.
+/// Unique texture hashes in capture order (deduped).
+fn unique_hashes(st: &State) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for &p in &st.order {
+        if let Some(&h) = st.hashes.get(&p) {
+            if seen.insert(h) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// In-game explorer: a grid of texture thumbnails (selected = green frame).
 unsafe fn draw_overlay(device: *mut c_void) {
-    let hash = {
+    let (hashes, sel_hash, mut first) = {
         let st = state_lock();
-        let sel = if st.order.is_empty() {
-            0
-        } else {
-            st.sel.min(st.order.len() - 1)
-        };
-        st.order
-            .get(sel)
+        let hashes = unique_hashes(&st);
+        let sel_hash = st
+            .order
+            .get(st.sel.min(st.order.len().saturating_sub(1)))
             .and_then(|p| st.hashes.get(p))
             .copied()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        (hashes, sel_hash, st.ovl_first)
     };
-    if hash == 0 {
+    if hashes.is_empty() {
         return;
     }
-    let Some((tex, tw, th)) = ovl_texture(device, hash) else {
-        return;
-    };
-    let s = 128.0 / (tw.max(th).max(1) as f32);
-    let (w, h) = (tw as f32 * s, th as f32 * s);
+    first = first.min(hashes.len().saturating_sub(1));
+    let per = OVL_COLS * OVL_ROWS;
+    let panel_w = OVL_COLS as f32 * (OVL_CELL + OVL_PAD) + OVL_PAD;
+    let panel_h = OVL_ROWS as f32 * (OVL_CELL + OVL_PAD) + OVL_PAD;
     draw_quad(
         device,
         std::ptr::null_mut(),
-        6.0,
-        6.0,
-        w + 8.0,
-        h + 8.0,
-        0xFF00_FF00,
+        0.0,
+        0.0,
+        panel_w,
+        panel_h,
+        0xC000_0000,
     );
-    draw_quad(device, tex, 10.0, 10.0, w, h, 0xFFFF_FFFF);
+    for j in 0..per {
+        let idx = first + j;
+        if idx >= hashes.len() {
+            break;
+        }
+        let hash = hashes[idx];
+        let col = (j % OVL_COLS) as f32;
+        let row = (j / OVL_COLS) as f32;
+        let x = OVL_PAD + col * (OVL_CELL + OVL_PAD);
+        let y = OVL_PAD + row * (OVL_CELL + OVL_PAD);
+        if hash == sel_hash {
+            draw_quad(
+                device,
+                std::ptr::null_mut(),
+                x - 2.0,
+                y - 2.0,
+                OVL_CELL + 4.0,
+                OVL_CELL + 4.0,
+                0xFF00_FF00,
+            );
+        }
+        match ovl_texture(device, hash) {
+            Some((tex, tw, th)) => {
+                let s = OVL_CELL / (tw.max(th).max(1) as f32);
+                let (w, h) = (tw as f32 * s, th as f32 * s);
+                let (cx, cy) = (x + (OVL_CELL - w) / 2.0, y + (OVL_CELL - h) / 2.0);
+                draw_quad(device, tex, cx, cy, w, h, 0xFFFF_FFFF);
+            }
+            None => draw_quad(
+                device,
+                std::ptr::null_mut(),
+                x,
+                y,
+                OVL_CELL,
+                OVL_CELL,
+                0xFF40_4040,
+            ),
+        }
+    }
 }
 
 /// Build the original texture's DDS from the surface bytes we captured.

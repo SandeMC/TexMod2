@@ -25,10 +25,19 @@ extern "system" {
     pub fn GetModuleHandleExA(flags: DWORD, name: *const u8, out: *mut *mut c_void) -> i32;
 }
 
-// Key state for the in-game selection/logging controls.
+// Key state and mouse/window helpers for the in-game overlay.
+#[repr(C)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     pub fn GetAsyncKeyState(vk: i32) -> i16;
+    pub fn GetCursorPos(p: *mut Point) -> i32;
+    pub fn ScreenToClient(hwnd: *mut c_void, p: *mut Point) -> i32;
+    pub fn GetForegroundWindow() -> *mut c_void;
 }
 
 /// Name of the module that owns `addr`, for diagnosing which module overwrote a
