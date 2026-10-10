@@ -180,6 +180,12 @@ mod app {
             .unwrap_or_else(|| path.display().to_string())
     }
 
+    /// Format Unix seconds as a local-agnostic HH:MM:SS.
+    fn hms(epoch: u64) -> String {
+        let s = epoch % 86_400;
+        format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    }
+
     /// Human-readable name for a D3DFORMAT value.
     fn fmt_name(fmt: u32) -> String {
         match fmt {
@@ -821,10 +827,10 @@ mod app {
                     ui.text_edit_singleline(&mut self.search);
                 });
                 let filter = self.search.to_lowercase();
-                let items: Vec<(u32, u32, u32, u32)> = texs
+                let items: Vec<(u32, u32, u32, u32, u64)> = texs
                     .iter()
                     .copied()
-                    .filter(|(hash, w, h, _)| {
+                    .filter(|(hash, w, h, _, _)| {
                         filter.is_empty()
                             || format!("0x{hash:08X}").to_lowercase().contains(&filter)
                             || format!("{w}x{h}").contains(&filter)
@@ -850,7 +856,7 @@ mod app {
                                         if i >= items.len() {
                                             break;
                                         }
-                                        let (hash, w, h, fmt) = items[i];
+                                        let (hash, w, h, fmt, _) = items[i];
                                         let (rect, resp) = ui.allocate_exact_size(
                                             egui::vec2(cell - 6.0, cell - 6.0),
                                             egui::Sense::click(),
@@ -915,11 +921,6 @@ mod app {
                     let ui = &mut cols[1];
                     if let Some(hash) = self.selected_tex {
                         let dims = items.iter().find(|t| t.0 == hash).copied();
-                        let idx = texs
-                            .iter()
-                            .position(|t| t.0 == hash)
-                            .map(|i| i + 1)
-                            .unwrap_or(0);
                         if let Some(tex) = self.thumbs.get(&hash) {
                             let (w, h) = dims
                                 .map(|t| (t.1.max(1) as f32, t.2.max(1) as f32))
@@ -930,10 +931,10 @@ mod app {
                             ui.allocate_space(egui::vec2(256.0, 256.0));
                         }
                         ui.label(egui::RichText::new(format!("0x{hash:08X}")).strong());
-                        if let Some((_, w, h, fmt)) = dims {
+                        if let Some((_, w, h, fmt, time)) = dims {
                             ui.label(format!("{w}x{h}  {}", fmt_name(fmt)));
+                            ui.label(format!("captured {}", hms(time)));
                         }
-                        ui.label(format!("detected #{idx} of {}", texs.len()));
                     } else {
                         ui.label("Click a texture to preview it.");
                     }

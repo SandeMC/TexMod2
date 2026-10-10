@@ -38,6 +38,9 @@ pub enum ClientMessage {
         width: u32,
         height: u32,
         format: u32,
+        /// Unix seconds when the texture was first captured.
+        #[serde(default)]
+        time: u64,
     },
     /// The in-game selection changed (backend-side numpad navigation).
     Selection {

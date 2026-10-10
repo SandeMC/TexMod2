@@ -40,6 +40,9 @@ const D3DDEV_CREATE_TEXTURE: usize = 23;
 const D3DDEV_SET_TEXTURE: usize = 65;
 const D3DDEV_END_SCENE: usize = 42;
 const D3DDEV_PRESENT: usize = 17;
+const D3DDEV_SET_RENDER_STATE: usize = 57;
+const D3DDEV_DRAW_PRIMITIVE_UP: usize = 83;
+const D3DDEV_SET_FVF: usize = 89;
 
 const D3DTEX_LOCK_RECT: usize = 19;
 const D3DTEX_UNLOCK_RECT: usize = 20;
@@ -123,6 +126,7 @@ struct State {
     /// index, and the hashes bound this frame (for the `*` filter).
     order: Vec<usize>,
     seen: std::collections::HashSet<usize>,
+    sent_hashes: std::collections::HashSet<u32>,
     drawn: std::collections::HashSet<u32>,
     sel: usize,
     filter_drawn: bool,
@@ -133,6 +137,8 @@ struct State {
     last_sent: Option<(u32, u32, u32)>,
     /// Test-pattern textures cached by (width, height).
     test_cache: HashMap<(u32, u32), *mut c_void>,
+    /// Overlay thumbnail textures (our own), cached by hash with (tex, w, h).
+    ovl_tex: HashMap<u32, (*mut c_void, u32, u32)>,
 }
 
 #[allow(dead_code)]
@@ -173,6 +179,7 @@ fn state() -> &'static Mutex<State> {
             saved: std::collections::HashSet::new(),
             order: Vec::new(),
             seen: std::collections::HashSet::new(),
+            sent_hashes: std::collections::HashSet::new(),
             drawn: std::collections::HashSet::new(),
             sel: 0,
             filter_drawn: false,
@@ -180,6 +187,7 @@ fn state() -> &'static Mutex<State> {
             prev_keys: [false; 6],
             last_sent: None,
             test_cache: HashMap::new(),
+            ovl_tex: HashMap::new(),
         })
     })
 }
@@ -600,6 +608,7 @@ fn save_captured_texture(
 }
 
 /// The overlay text lines and their colours (0xAARRGGBB).
+#[allow(dead_code)]
 fn osd_lines() -> Vec<(String, u32)> {
     let st = state_lock();
     let repl = st.replacements.len();
@@ -1032,11 +1041,18 @@ extern "system" fn hook_unlock_rect(this: *mut c_void, level: u32) -> HRESULT {
                     st.uploads.insert(this as usize, hashed.to_vec());
                     if st.seen.insert(this as usize) {
                         st.order.push(this as usize);
+                    }
+                    if st.sent_hashes.insert(hash) {
+                        let time = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
                         crate::ipc::send(ClientMessage::TextureSeen {
                             hash,
                             width: w,
                             height: h,
                             format: fmt,
+                            time,
                         });
                     }
                     if st.log_enabled && st.log_save_all && !st.saved.contains(&hash) {
@@ -1141,8 +1157,7 @@ extern "system" fn hook_present(
     // Overlay is drawn here, before the present, after the game's EndScene.
     let osd_on = state_lock().osd || osd_forced();
     if osd_on {
-        let lines = osd_lines();
-        unsafe { draw_osd(this, &lines) };
+        unsafe { draw_overlay(this) };
     }
     f(this, src, dst, hwnd, dirty)
 }
@@ -1163,6 +1178,7 @@ extern "system" fn hook_reset(this: *mut c_void, params: *mut c_void) -> HRESULT
         st.font = std::ptr::null_mut();
         st.cache.clear();
         st.test_cache.clear();
+        st.ovl_tex.clear();
         st.hashes.clear();
         st.locks.clear();
         st.uploads.clear();
@@ -1399,7 +1415,176 @@ unsafe fn ensure_font(device: *mut c_void) -> *mut c_void {
 /// reproducibly faults inside `tools/d3d9test`), so the in-game overlay is
 /// disabled until a GDI-based renderer replaces it. The plumbing (`osd_lines`,
 /// the `osd` flag) is kept.
+#[allow(dead_code)]
 unsafe fn draw_osd(_device: *mut c_void, _lines: &[(String, u32)]) {}
+
+#[repr(C)]
+struct XyzrhwVert {
+    x: f32,
+    y: f32,
+    z: f32,
+    rhw: f32,
+    color: u32,
+    u: f32,
+    v: f32,
+}
+
+/// Draw a screen-space textured quad (null texture = solid colour).
+unsafe fn draw_quad(
+    device: *mut c_void,
+    tex: *mut c_void,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: u32,
+) {
+    let set_rs: extern "system" fn(*mut c_void, u32, u32) -> i32 =
+        std::mem::transmute(*win32::vtable_of(device).add(D3DDEV_SET_RENDER_STATE));
+    let set_fvf: extern "system" fn(*mut c_void, u32) -> i32 =
+        std::mem::transmute(*win32::vtable_of(device).add(D3DDEV_SET_FVF));
+    let set_tex: extern "system" fn(*mut c_void, u32, *mut c_void) -> i32 =
+        std::mem::transmute(*win32::vtable_of(device).add(D3DDEV_SET_TEXTURE));
+    let dpup: extern "system" fn(*mut c_void, u32, u32, *const c_void, u32) -> i32 =
+        std::mem::transmute(*win32::vtable_of(device).add(D3DDEV_DRAW_PRIMITIVE_UP));
+    set_rs(device, 7, 0); // ZENABLE off
+    set_rs(device, 137, 0); // LIGHTING off
+    set_rs(device, 22, 1); // CULLMODE none
+    set_rs(device, 28, 0); // FOGENABLE off
+    set_rs(device, 27, 1); // ALPHABLENDENABLE on
+    set_rs(device, 19, 5); // SRCBLEND = SRCALPHA
+    set_rs(device, 20, 6); // DESTBLEND = INVSRCALPHA
+    set_fvf(device, 0x144);
+    set_tex(device, 0, tex);
+    let v = [
+        XyzrhwVert {
+            x,
+            y,
+            z: 0.0,
+            rhw: 1.0,
+            color,
+            u: 0.0,
+            v: 0.0,
+        },
+        XyzrhwVert {
+            x: x + w,
+            y,
+            z: 0.0,
+            rhw: 1.0,
+            color,
+            u: 1.0,
+            v: 0.0,
+        },
+        XyzrhwVert {
+            x,
+            y: y + h,
+            z: 0.0,
+            rhw: 1.0,
+            color,
+            u: 0.0,
+            v: 1.0,
+        },
+        XyzrhwVert {
+            x: x + w,
+            y: y + h,
+            z: 0.0,
+            rhw: 1.0,
+            color,
+            u: 1.0,
+            v: 1.0,
+        },
+    ];
+    dpup(
+        device,
+        5,
+        2,
+        v.as_ptr() as *const c_void,
+        std::mem::size_of::<XyzrhwVert>() as u32,
+    );
+}
+
+/// Create (once) an A8R8G8B8 overlay thumbnail texture from captured bytes.
+unsafe fn ovl_texture(device: *mut c_void, hash: u32) -> Option<(*mut c_void, u32, u32)> {
+    if let Some(&v) = state_lock().ovl_tex.get(&hash) {
+        return Some(v);
+    }
+    let (_, _, dds) = dds_for_hash(hash)?;
+    let info = parse_header(&dds).ok()?;
+    let rgba = decode_rgba8(&dds, &info).ok()?;
+    let (tw, th, px) = downscale(&rgba, info.width, info.height, 128);
+    if tw == 0 || th == 0 {
+        return None;
+    }
+    let create: extern "system" fn(
+        *mut c_void,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        *mut *mut c_void,
+        *mut c_void,
+    ) -> i32 = std::mem::transmute(*win32::vtable_of(device).add(D3DDEV_CREATE_TEXTURE));
+    let mut tex: *mut c_void = std::ptr::null_mut();
+    if create(device, tw, th, 1, 0, 21, 1, &mut tex, std::ptr::null_mut()) != 0 || tex.is_null() {
+        return None;
+    }
+    let lock: extern "system" fn(*mut c_void, u32, *mut D3DLockedRect, *const c_void, u32) -> i32 =
+        std::mem::transmute(*win32::vtable_of(tex).add(D3DTEX_LOCK_RECT));
+    let unlock: extern "system" fn(*mut c_void, u32) -> i32 =
+        std::mem::transmute(*win32::vtable_of(tex).add(D3DTEX_UNLOCK_RECT));
+    let mut lr = D3DLockedRect {
+        pitch: 0,
+        bits: std::ptr::null_mut(),
+    };
+    if lock(tex, 0, &mut lr, std::ptr::null(), 0) == 0 && !lr.bits.is_null() {
+        let pitch = lr.pitch as usize;
+        for y in 0..th as usize {
+            let src = y * tw as usize * 4;
+            let dst = (lr.bits as *mut u8).add(y * pitch);
+            std::ptr::copy_nonoverlapping(px.as_ptr().add(src), dst, tw as usize * 4);
+        }
+        unlock(tex, 0);
+    }
+    state_lock().ovl_tex.insert(hash, (tex, tw, th));
+    Some((tex, tw, th))
+}
+
+/// In-game overlay: the selected texture, green-framed, top-left.
+unsafe fn draw_overlay(device: *mut c_void) {
+    let hash = {
+        let st = state_lock();
+        let sel = if st.order.is_empty() {
+            0
+        } else {
+            st.sel.min(st.order.len() - 1)
+        };
+        st.order
+            .get(sel)
+            .and_then(|p| st.hashes.get(p))
+            .copied()
+            .unwrap_or(0)
+    };
+    if hash == 0 {
+        return;
+    }
+    let Some((tex, tw, th)) = ovl_texture(device, hash) else {
+        return;
+    };
+    let s = 128.0 / (tw.max(th).max(1) as f32);
+    let (w, h) = (tw as f32 * s, th as f32 * s);
+    draw_quad(
+        device,
+        std::ptr::null_mut(),
+        6.0,
+        6.0,
+        w + 8.0,
+        h + 8.0,
+        0xFF00_FF00,
+    );
+    draw_quad(device, tex, 10.0, 10.0, w, h, 0xFFFF_FFFF);
+}
 
 /// Build the original texture's DDS from the surface bytes we captured.
 fn dds_for_hash(hash: u32) -> Option<(u32, u32, Vec<u8>)> {

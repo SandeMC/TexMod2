@@ -100,7 +100,7 @@ fn main() {
         // CreateTexture via the base device vtable (slot 23).
         let create_texture: CreateTextureFn = std::mem::transmute(slot(dev, 23));
         let mut tex: *mut c_void = std::ptr::null_mut();
-        let hr = create_texture(dev, 64, 64, 1, 0, 21, 0, &mut tex, std::ptr::null_mut()); // A8R8G8B8
+        let hr = create_texture(dev, 64, 64, 1, 0, 21, 1, &mut tex, std::ptr::null_mut()); // A8R8G8B8, MANAGED
         println!("CreateTexture(vtable) hr={hr:#010X} tex={tex:?}");
 
         if hr == 0 && !tex.is_null() {

@@ -30,8 +30,8 @@ pub struct GameInfo {
 struct GameHandle {
     info: GameInfo,
     tx: mpsc::Sender<ServerMessage>,
-    /// Textures reported by this game: (hash, width, height, format).
-    textures: Vec<(u32, u32, u32, u32)>,
+    /// Textures reported by this game: (hash, width, height, format, time).
+    textures: Vec<(u32, u32, u32, u32, u64)>,
 }
 
 type Games = Arc<Mutex<Vec<GameHandle>>>;
@@ -93,7 +93,7 @@ impl Server {
     }
 
     /// Textures reported by one connected game (by id).
-    pub fn textures(&self, id: u64) -> Vec<(u32, u32, u32, u32)> {
+    pub fn textures(&self, id: u64) -> Vec<(u32, u32, u32, u32, u64)> {
         lock(&self.games)
             .iter()
             .find(|h| h.info.id == id)
@@ -189,11 +189,12 @@ fn handle_client(
                     width,
                     height,
                     format,
+                    time,
                 })) => {
                     let mut g = lock(&games);
                     if let Some(h) = g.iter_mut().find(|h| h.info.id == id) {
                         if h.textures.len() < 20_000 {
-                            h.textures.push((hash, width, height, format));
+                            h.textures.push((hash, width, height, format, time));
                         }
                     }
                 }
