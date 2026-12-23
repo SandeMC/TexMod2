@@ -59,6 +59,13 @@ jobs:
           path: release/texmod2-gui.exe
           if-no-files-found: error
 
+      - name: Upload Windows bundle for Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundle
+          path: release/bundle/*
+          if-no-files-found: error
+
   linux:
     name: Build Linux executable
     needs: windows
