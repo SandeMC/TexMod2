@@ -4,6 +4,13 @@
 //! `texmod-host` (server, delivery, injector, portable data dir) and
 //! `texmod-core` (packages, TPF, definitions, build projects).
 
+// Release builds are a desktop app: Windows must not open a console window
+// behind the GUI. Debug builds and tests keep it so logs stay visible.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test), feature = "gui"),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(not(feature = "gui"))]
 fn main() {
     eprintln!(

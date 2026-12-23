@@ -18,12 +18,19 @@
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
 use std::process::{Child, Stdio};
 
 use crate::pe::{self, Bitness};
+
+/// The helper is a console program; the host GUI has no console in release
+/// builds, so without this flag Windows would give the helper its own window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A game launched by injection.
 #[derive(Debug)]
@@ -320,6 +327,7 @@ pub fn launch_injected_with_helper(
             cmd.env("SteamAppId", app.app_id.to_string());
             cmd.env("SteamGameId", app.app_id.to_string());
         }
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     };
     // On Linux the host is native, so the Windows helper runs through Proton in
@@ -428,6 +436,7 @@ pub fn launch_via_launcher(
             cmd.arg("--");
             cmd.args(args);
         }
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     };
     #[cfg(not(windows))]

@@ -19,8 +19,6 @@ in force for their own files and distributions.
   auto-DXT1/DXT5 and mipmap workflow. The Rust implementation in
   `crates/texmod-core/src/convert.rs` is original; no TexModTools Python code was copied or
   translated.
-- **TexWizard** - studied for its "never overwrite game files" approach. Its game-specific
-  global-file substitution is not part of TexMod2.
 - **dxproxy** - studied as a Direct3D 9 proxy reference. TexMod2's proxy is an independent
   implementation and does not copy it.
 

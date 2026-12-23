@@ -119,12 +119,13 @@ core/CLI tests.
   `compatdata/<appid>` prefix; non-Steam games use a state-dir prefix. Paths crossing the Wine
   boundary convert between Linux `/...` and Wine `Z:\...`.
 - **GUI:** Slint sheet is `crates/texmod-gui/ui/app.slint`, logic in `src/main.rs`. The app is
-  a single executable with embedded proxies/injectors. Keep UI copy compact: package conflicts
-  list only archive names that share textures; Chaos Mix uses the three-step instruction text
-  and headings `1 - Donor folder`, `2 - Target game`, `3 - Mix options` with the dynamic target
-  info line under the target heading. Install shows the confirmation immediately, before
-  probing the game or planning package copies. After building a package, prompt whether to add
-  it to the loaded package list.
+  a single executable with embedded proxies/injectors. Release builds use the Windows GUI
+  subsystem (no console window); debug builds and tests keep the console for logs. Keep UI copy
+  compact: package conflicts list only archive names that share textures; Chaos Mix uses the
+  three-step instruction text and headings `1 - Donor folder`, `2 - Target game`, `3 - Mix
+  options` with the dynamic target info line under the target heading. Install shows the
+  confirmation immediately, before probing the game or planning package copies. After building
+  a package, prompt whether to add it to the loaded package list.
 - **Release workflow:** `.github/workflows/release.yml` runs on `v*` tags and
   `workflow_dispatch`. Windows builds the proxies/helpers and `texmod2-gui.exe`; Linux downloads
   the Windows bundle and builds the native ELF that embeds it. Tag runs create a GitHub Release
