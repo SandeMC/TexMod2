@@ -1,4 +1,6 @@
-# TexMod2
+<p align="center">
+  <img src="assets/texmod2-wordmark.png" alt="TexMod2" width="420">
+</p>
 
 TexMod2 is an open-source (MIT) recreation of **TexMod**, the classic Direct3D 9 texture
 finder and replacer for Windows games. It reads and writes the original `.tpf` package format

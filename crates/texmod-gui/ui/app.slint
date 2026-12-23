@@ -378,21 +378,11 @@ component EmptyHeader inherits Rectangle {
         padding: 16px;
         spacing: 14px;
 
-        Rectangle {
+        Image {
+            source: @image-url("../../../assets/tm2-logo.png");
             width: 64px;
             height: 64px;
-            border-radius: 12px;
-            background: #232323;
-            Text {
-                text: "T2";
-                color: #5f6f80;
-                font-size: 22px;
-                font-weight: 800;
-                width: 100%;
-                height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            image-fit: contain;
         }
 
         VerticalLayout {
@@ -433,6 +423,7 @@ component EmptyHeader inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "TexMod2";
+    icon: @image-url("../../../assets/tm2-logo.png");
     preferred-width: 1120px;
     preferred-height: 720px;
     min-width: 940px;
@@ -600,15 +591,11 @@ export component AppWindow inherits Window {
                         padding: 14px;
                         spacing: 10px;
 
-                        VerticalLayout {
-                            spacing: 1px;
-                            Text {
-                                text: "TexMod2";
-                                color: #ffffff;
-                                font-size: 22px;
-                                font-weight: 800;
-                                letter-spacing: 0.5px;
-                            }
+                        Image {
+                            source: @image-url("../../../assets/texmod2-wordmark.png");
+                            width: 200px;
+                            height: 36px;
+                            image-fit: contain;
                         }
 
                         LineEdit {
