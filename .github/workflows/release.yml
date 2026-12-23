@@ -93,10 +93,10 @@ jobs:
       - name: Build native Linux GUI with embedded Windows proxy assets
         env:
           TEXMOD2_REQUIRE_BUNDLE: "1"
-          TEXMOD2_BUNDLE_PROXY_X86: bundle/texmod_dx9_x86.dll
-          TEXMOD2_BUNDLE_PROXY_X64: bundle/texmod_dx9_x64.dll
-          TEXMOD2_BUNDLE_INJECTOR_X86: bundle/texmod-inject-x86.exe
-          TEXMOD2_BUNDLE_INJECTOR_X64: bundle/texmod-inject-x64.exe
+          TEXMOD2_BUNDLE_PROXY_X86: ${{ github.workspace }}/bundle/texmod_dx9_x86.dll
+          TEXMOD2_BUNDLE_PROXY_X64: ${{ github.workspace }}/bundle/texmod_dx9_x64.dll
+          TEXMOD2_BUNDLE_INJECTOR_X86: ${{ github.workspace }}/bundle/texmod-inject-x86.exe
+          TEXMOD2_BUNDLE_INJECTOR_X64: ${{ github.workspace }}/bundle/texmod-inject-x64.exe
         run: |
           ls -l bundle
           cargo build --locked -p texmod-gui --features gui --release
