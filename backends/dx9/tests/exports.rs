@@ -70,6 +70,8 @@ fn exports_are_undecorated() {
     let candidates = [
         root.join("i686-pc-windows-msvc/release/texmod_dx9.dll"),
         root.join("i686-pc-windows-msvc/debug/texmod_dx9.dll"),
+        root.join("x86_64-pc-windows-msvc/release/texmod_dx9.dll"),
+        root.join("x86_64-pc-windows-msvc/debug/texmod_dx9.dll"),
         root.join("release/texmod_dx9.dll"),
         root.join("debug/texmod_dx9.dll"),
     ];

@@ -29,6 +29,7 @@ impl<S: Read + Write> Connection<S> {
                 pid,
                 exe,
                 x86,
+                ..
             }) => (protocol, pid, exe, x86),
             Some(_) => {
                 return Err(io::Error::new(
@@ -94,6 +95,8 @@ mod tests {
                     pid: 4242,
                     exe: "game.exe".into(),
                     x86: true,
+                    exe_path: String::new(),
+                    token: String::new(),
                 },
             )
             .unwrap();
@@ -139,6 +142,8 @@ mod tests {
                     pid: 1,
                     exe: "g.exe".into(),
                     x86: false,
+                    exe_path: String::new(),
+                    token: String::new(),
                 },
             )
             .unwrap();

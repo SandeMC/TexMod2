@@ -56,6 +56,10 @@ mod tests {
                 output_dir: "C:\\out".into(),
                 format: "dds".into(),
                 log_key: 13,
+                overlay_key: 0x77,
+                prev_key: 0x6D,
+                next_key: 0x6B,
+                reload_key: 0xBC,
             },
         )
         .unwrap();
@@ -80,6 +84,8 @@ mod tests {
             pid: 7,
             exe: "game.exe".into(),
             x86: true,
+            exe_path: String::new(),
+            token: String::new(),
         };
         write_frame(&mut buf, &msg).unwrap();
         let mut cur = Cursor::new(buf);

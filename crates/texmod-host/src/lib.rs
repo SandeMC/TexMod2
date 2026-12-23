@@ -7,20 +7,77 @@ use texmod_core::package::Package;
 use texmod_core::protocol::{encode, Replacement, ServerMessage};
 use texmod_core::Result;
 
+pub mod compat;
 pub mod connection;
+pub mod delivery;
+pub mod gameinfo;
+pub mod identity;
+pub mod injector;
+pub mod install;
+pub mod ipc;
 pub mod launcher;
+pub mod net;
+pub mod pe;
 #[cfg(windows)]
 pub mod pipe;
-#[cfg(windows)]
+pub mod process;
+#[cfg(not(windows))]
+pub mod proton;
 pub mod server;
-
+pub mod steam;
+pub mod winepath;
 #[cfg(windows)]
+pub mod wininfo;
+
 pub use server::{GameInfo, Server};
 
+pub use compat::{Compatibility, GraphicsApi};
 pub use connection::Connection;
+pub use delivery::{
+    asi_available, asi_loader_description, detect_asi_loader, has_asi_artifacts, install_asi,
+    next_auto_method, plan, plan_install, remove_asi, validate, Delivery, Method, Plan,
+    Prerequisites,
+};
+pub use injector::{launch_injected, validate_target, Injected};
+pub use launcher::{launch_with_proxy, Launched};
+pub use pe::Bitness;
+pub use steam::SteamApp;
 
 /// Default named-pipe name shared by the host server and the injected backend.
 pub const PIPE_NAME: &str = "TexMod2";
+
+/// Per-user data directory for TexMod2's config, logs and caches:
+/// `%LOCALAPPDATA%\TexMod2` on Windows, `$XDG_DATA_HOME/TexMod2` or
+/// `~/.local/share/TexMod2` on Linux. `TEXMOD2_DATA_DIR` overrides it.
+pub fn data_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os(DATA_DIR_ENV) {
+        return std::path::PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(dir) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA"))
+        {
+            return std::path::PathBuf::from(dir).join("TexMod2");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+            return std::path::PathBuf::from(dir).join("TexMod2");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return std::path::PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("TexMod2");
+        }
+    }
+    std::env::temp_dir().join("TexMod2")
+}
+
+/// Environment variable the launcher sets so an injected/ASI proxy writes its
+/// lifecycle log into [`data_dir`] instead of the game folder or `%TEMP%`.
+pub const DATA_DIR_ENV: &str = "TEXMOD2_DATA_DIR";
 
 /// A graphics backend that can attach to a game and accept replacement sets.
 pub trait Backend {

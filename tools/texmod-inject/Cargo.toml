@@ -1,0 +1,17 @@
+[package]
+name = "texmod-inject"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone crate: build for the game's architecture (`i686-pc-windows-msvc` or
+# `x86_64-pc-windows-msvc`) so it can inject the matching proxy. Kept out of the
+# main workspace.
+[workspace]
+
+[[bin]]
+name = "texmod-inject"
+path = "src/main.rs"
+
+[profile.release]
+strip = true

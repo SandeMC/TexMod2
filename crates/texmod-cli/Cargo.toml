@@ -12,3 +12,4 @@ path = "src/main.rs"
 
 [dependencies]
 texmod-core = { path = "../texmod-core" }
+texmod-host = { path = "../texmod-host" }

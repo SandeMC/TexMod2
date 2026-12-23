@@ -1,0 +1,16 @@
+# Normalize text files to LF in the repository; Windows batch files use CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary artifacts and assets
+*.exe binary
+*.dll binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.tpf binary
+
+# Keep vendored Dear ImGui byte-for-byte as shipped by its upstream release.
+backends/dx9/vendor/** -whitespace

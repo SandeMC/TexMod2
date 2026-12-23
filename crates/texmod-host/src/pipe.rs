@@ -281,6 +281,8 @@ mod tests {
                         pid: 1,
                         exe: "g.exe".into(),
                         x86: true,
+                        exe_path: String::new(),
+                        token: String::new(),
                     }),
                 )
                 .unwrap();

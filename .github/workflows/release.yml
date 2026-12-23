@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build Windows executable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc, x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build DX9 proxies (x86 and x64)
+        run: |
+          cargo build --locked -p texmod-dx9 --target i686-pc-windows-msvc --release
+          cargo build --locked -p texmod-dx9 --target x86_64-pc-windows-msvc --release
+
+      - name: Build injector helpers (x86 and x64)
+        run: |
+          cargo build --locked --manifest-path tools/texmod-inject/Cargo.toml --target i686-pc-windows-msvc --release
+          cargo build --locked --manifest-path tools/texmod-inject/Cargo.toml --target x86_64-pc-windows-msvc --release
+
+      - name: Stage embedding bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release/bundle | Out-Null
+          Copy-Item target/i686-pc-windows-msvc/release/texmod_dx9.dll release/bundle/texmod_dx9_x86.dll
+          Copy-Item target/x86_64-pc-windows-msvc/release/texmod_dx9.dll release/bundle/texmod_dx9_x64.dll
+          Copy-Item tools/texmod-inject/target/i686-pc-windows-msvc/release/texmod-inject.exe release/bundle/texmod-inject-x86.exe
+          Copy-Item tools/texmod-inject/target/x86_64-pc-windows-msvc/release/texmod-inject.exe release/bundle/texmod-inject-x64.exe
+          Get-ChildItem release/bundle | Select-Object Name, Length
+
+      - name: Build single-executable GUI
+        env:
+          TEXMOD2_REQUIRE_BUNDLE: "1"
+        run: cargo build --locked -p texmod-gui --features gui --release
+
+      - name: Stage release executable
+        shell: pwsh
+        run: |
+          Copy-Item target/release/texmod2-gui.exe release/texmod2-gui.exe
+          Get-Item release/texmod2-gui.exe | Select-Object Name, Length
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: release/texmod2-gui.exe
+          if-no-files-found: error
+
+      - name: Upload Windows bundle for Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundle
+          path: release/bundle/*
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux executable
+    needs: windows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Slint / Wayland / X11 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-dev \
+            libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libgl1-mesa-dev
+
+      - name: Download Windows embedding bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-bundle
+          path: bundle
+
+      - name: Build native Linux GUI with embedded Windows proxy assets
+        env:
+          TEXMOD2_REQUIRE_BUNDLE: "1"
+          TEXMOD2_BUNDLE_PROXY_X86: bundle/texmod_dx9_x86.dll
+          TEXMOD2_BUNDLE_PROXY_X64: bundle/texmod_dx9_x64.dll
+          TEXMOD2_BUNDLE_INJECTOR_X86: bundle/texmod-inject-x86.exe
+          TEXMOD2_BUNDLE_INJECTOR_X64: bundle/texmod-inject-x64.exe
+        run: |
+          ls -l bundle
+          cargo build --locked -p texmod-gui --features gui --release
+
+      - name: Stage executable
+        run: |
+          mkdir -p release
+          cp target/release/texmod2-gui release/texmod2-gui-linux-x86_64
+          chmod +x release/texmod2-gui-linux-x86_64
+          file release/texmod2-gui-linux-x86_64
+          ls -l release/texmod2-gui-linux-x86_64
+
+      - name: Upload Linux executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-executable
+          path: release/texmod2-gui-linux-x86_64
+          if-no-files-found: error
+
+  release:
+    name: Publish raw executables
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows executable
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: release
+
+      - name: Download Linux executable
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-executable
+          path: release
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          chmod +x release/texmod2-gui-linux-x86_64
+          ls -l release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/texmod2-gui.exe release/texmod2-gui-linux-x86_64 --clobber
+          else
+            gh release create "$TAG" \
+              release/texmod2-gui.exe \
+              release/texmod2-gui-linux-x86_64 \
+              --title "TexMod2 $TAG" \
+              --generate-notes
+          fi

@@ -65,6 +65,322 @@ const fn four_cc(tag: [u8; 4]) -> u32 {
     tag[0] as u32 | (tag[1] as u32) << 8 | (tag[2] as u32) << 16 | (tag[3] as u32) << 24
 }
 
+/// How [`encode_dds_rgba`] stores colour data.
+///
+/// `Auto` picks BC1 for fully opaque images and BC3 as soon as the image has
+/// meaningful transparency, mirroring the TexModTools/ImageMagick workflow
+/// (DXT1 when there is no alpha, DXT5 when there is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DdsCodec {
+    #[default]
+    Auto,
+    Bc1,
+    Bc3,
+    /// Uncompressed B8G8R8A8, always lossless (and much larger).
+    Uncompressed,
+}
+
+impl DdsCodec {
+    pub fn name(&self) -> &'static str {
+        match self {
+            DdsCodec::Auto => "auto",
+            DdsCodec::Bc1 => "dxt1",
+            DdsCodec::Bc3 => "dxt5",
+            DdsCodec::Uncompressed => "uncompressed",
+        }
+    }
+
+    /// Parse a user-facing codec name (`auto`, `dxt1`/`bc1`, `dxt5`/`bc3`,
+    /// `none`/`raw`/`uncompressed`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(DdsCodec::Auto),
+            "dxt1" | "bc1" => Some(DdsCodec::Bc1),
+            "dxt5" | "bc3" => Some(DdsCodec::Bc3),
+            "none" | "raw" | "uncompressed" | "argb" | "a8r8g8b8" => Some(DdsCodec::Uncompressed),
+            _ => None,
+        }
+    }
+}
+
+/// True when at least one pixel is not fully opaque.
+pub fn has_alpha(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).any(|p| p[3] < 255)
+}
+
+fn quantize565(c: [u8; 3]) -> u16 {
+    ((c[0] as u16 >> 3) << 11) | ((c[1] as u16 >> 2) << 5) | (c[2] as u16 >> 3)
+}
+
+fn palette565(c0: u16, c1: u16) -> [[u8; 3]; 4] {
+    let e0 = expand565(c0);
+    let e1 = expand565(c1);
+    let mut col = [[0u8; 3]; 4];
+    col[0] = e0;
+    col[1] = e1;
+    if c0 > c1 {
+        col[2] = lerp3(e0, e1, 2, 1, 3);
+        col[3] = lerp3(e0, e1, 1, 2, 3);
+    } else {
+        col[2] = lerp3(e0, e1, 1, 1, 2);
+    }
+    col
+}
+
+fn color_dist2(a: [u8; 3], b: [u8; 3]) -> u32 {
+    let d = |x: u8, y: u8| {
+        let v = x as i32 - y as i32;
+        (v * v) as u32
+    };
+    d(a[0], b[0]) + d(a[1], b[1]) + d(a[2], b[2])
+}
+
+/// Encode one 4x4 colour block as BC1/BC3 colour data (8 bytes).
+///
+/// `alpha_mode` selects the BC1 three-colour + transparent palette (used when
+/// a DXT1 image actually contains cut-out transparency). BC3 colour blocks must
+/// always use the four-colour mode, so they pass `false`.
+fn encode_bc1_block(px: &[[u8; 4]; 16], alpha_mode: bool) -> [u8; 8] {
+    let transparent: Vec<bool> = px.iter().map(|p| p[3] < 128).collect();
+    let use_alpha_mode = alpha_mode && transparent.iter().any(|&t| t);
+
+    // Pick the darkest and brightest *actual* pixel as the endpoints; this
+    // follows the luminance axis better than a per-channel bounding box.
+    let lum = |p: &[u8; 4]| p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114;
+    let mut lo = 0usize;
+    let mut hi = 0usize;
+    let mut lo_l = u32::MAX;
+    let mut hi_l = 0u32;
+    for (i, p) in px.iter().enumerate() {
+        let l = lum(p);
+        if l < lo_l {
+            lo_l = l;
+            lo = i;
+        }
+        if l > hi_l {
+            hi_l = l;
+            hi = i;
+        }
+    }
+    let mut c_max = quantize565([px[hi][0], px[hi][1], px[hi][2]]);
+    let mut c_min = quantize565([px[lo][0], px[lo][1], px[lo][2]]);
+    if use_alpha_mode {
+        // c0 <= c1 -> three-colour palette with index 3 transparent.
+        if c_min > c_max {
+            std::mem::swap(&mut c_min, &mut c_max);
+        }
+    } else if c_min >= c_max {
+        // Four-colour palette: c0 must be strictly greater than c1.
+        if c_max == 0 {
+            c_max = 1;
+        } else if c_min == 0xFFFF {
+            c_min = 0xFFFE;
+        }
+        if c_min >= c_max {
+            std::mem::swap(&mut c_max, &mut c_min);
+            if c_min >= c_max {
+                c_max = c_min.saturating_add(1);
+            }
+        }
+    }
+    let (c0, c1) = if use_alpha_mode {
+        (c_min, c_max)
+    } else {
+        (c_max, c_min)
+    };
+
+    let pal = palette565(c0, c1);
+    let mut bits: u32 = 0;
+    for (i, p) in px.iter().enumerate() {
+        let idx = if use_alpha_mode && transparent[i] {
+            3
+        } else {
+            let limit = if use_alpha_mode { 3 } else { 4 };
+            let mut best = 0usize;
+            let mut best_d = u32::MAX;
+            for (k, c) in pal.iter().enumerate().take(limit) {
+                let d = color_dist2([p[0], p[1], p[2]], *c);
+                if d < best_d {
+                    best_d = d;
+                    best = k;
+                }
+            }
+            best
+        };
+        bits |= (idx as u32) << (i * 2);
+    }
+
+    let mut out = [0u8; 8];
+    out[0..2].copy_from_slice(&c0.to_le_bytes());
+    out[2..4].copy_from_slice(&c1.to_le_bytes());
+    out[4..8].copy_from_slice(&bits.to_le_bytes());
+    out
+}
+
+/// Encode 16 alpha values as a BC4 block (8 bytes), used by BC3.
+fn encode_bc4_block(px: &[[u8; 4]; 16]) -> [u8; 8] {
+    let mut a0 = 0u8;
+    let mut a1 = 255u8;
+    for p in px {
+        a0 = a0.max(p[3]);
+        a1 = a1.min(p[3]);
+    }
+    let mut vals = [0u8; 8];
+    vals[0] = a0;
+    vals[1] = a1;
+    if a0 > a1 {
+        for i in 1..=6u32 {
+            vals[i as usize + 1] = (((7 - i) * a0 as u32 + i * a1 as u32) / 7) as u8;
+        }
+    } else {
+        for i in 1..=4u32 {
+            vals[i as usize + 1] = (((5 - i) * a0 as u32 + i * a1 as u32) / 5) as u8;
+        }
+        vals[6] = 0;
+        vals[7] = 255;
+    }
+    let mut bits: u64 = 0;
+    for (i, p) in px.iter().enumerate() {
+        let mut best = 0usize;
+        let mut best_d = u32::MAX;
+        for (k, v) in vals.iter().enumerate() {
+            let d = (*v as i32 - p[3] as i32).unsigned_abs();
+            if d < best_d {
+                best_d = d;
+                best = k;
+            }
+        }
+        bits |= (best as u64) << (i * 3);
+    }
+    let mut out = [0u8; 8];
+    out[0] = a0;
+    out[1] = a1;
+    for k in 0..6 {
+        out[2 + k] = ((bits >> (8 * k)) & 0xFF) as u8;
+    }
+    out
+}
+
+fn block_pixels(rgba: &[u8], w: u32, h: u32, bx: u32, by: u32) -> [[u8; 4]; 16] {
+    let mut px = [[0u8; 4]; 16];
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            let sx = (bx * 4 + x).min(w.saturating_sub(1));
+            let sy = (by * 4 + y).min(h.saturating_sub(1));
+            let o = ((sy * w + sx) * 4) as usize;
+            px[(y * 4 + x) as usize] = [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]];
+        }
+    }
+    px
+}
+
+fn encode_blocks(rgba: &[u8], w: u32, h: u32, format: DdsFormat) -> Vec<u8> {
+    let bw = w.div_ceil(4);
+    let bh = h.div_ceil(4);
+    let bsize = match format {
+        DdsFormat::Bc1 | DdsFormat::Bc4 => 8,
+        _ => 16,
+    };
+    let mut out = Vec::with_capacity((bw * bh) as usize * bsize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let px = block_pixels(rgba, w, h, bx, by);
+            match format {
+                DdsFormat::Bc1 => out.extend_from_slice(&encode_bc1_block(&px, true)),
+                DdsFormat::Bc3 => {
+                    out.extend_from_slice(&encode_bc4_block(&px));
+                    out.extend_from_slice(&encode_bc1_block(&px, false));
+                }
+                _ => out.extend_from_slice(&[0u8; 8]),
+            }
+        }
+    }
+    out
+}
+
+fn halve_rgba(rgba: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for dy in 0..2u32 {
+                for dx in 0..2u32 {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let sy = (y * 2 + dy).min(h - 1);
+                    let o = ((sy * w + sx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[c] += rgba[o + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let o = ((y * nw + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = ((acc[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
+/// Encode RGBA8 pixels (tightly packed, top-down) as a DDS file.
+///
+/// `codec == Auto` chooses DXT1/DXT5 from the alpha channel; `mipmaps` appends
+/// a full box-filtered mip chain (useful for game replacements, and what
+/// TexModTools asks ImageMagick to generate).
+pub fn encode_dds_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    codec: DdsCodec,
+    mipmaps: bool,
+) -> Vec<u8> {
+    assert!(rgba.len() >= (width as usize) * (height as usize) * 4);
+    let codec = match codec {
+        DdsCodec::Auto if has_alpha(rgba) => DdsCodec::Bc3,
+        DdsCodec::Auto => DdsCodec::Bc1,
+        other => other,
+    };
+    let format = match codec {
+        DdsCodec::Bc3 => DdsFormat::Bc3,
+        DdsCodec::Uncompressed => DdsFormat::Rgb32,
+        _ => DdsFormat::Bc1,
+    };
+
+    let mut levels: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    let mut cw = width;
+    let mut ch = height;
+    let mut cur = rgba.to_vec();
+    loop {
+        levels.push((cw, ch, cur.clone()));
+        if !mipmaps || (cw == 1 && ch == 1) {
+            break;
+        }
+        let (nw, nh, next) = halve_rgba(&cur, cw, ch);
+        cw = nw;
+        ch = nh;
+        cur = next;
+    }
+
+    let mut data = Vec::new();
+    for (w, h, px) in &levels {
+        match format {
+            DdsFormat::Rgb32 => {
+                let mut bgra = Vec::with_capacity(px.len());
+                for p in px.chunks_exact(4) {
+                    bgra.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+                }
+                data.extend_from_slice(&bgra);
+            }
+            f => data.extend_from_slice(&encode_blocks(px, *w, *h, f)),
+        }
+    }
+    wrap_dds(width, height, format, levels.len() as u32, &data)
+}
+
 /// Bits per pixel TexMod's format table assigns to a `D3DFORMAT` value.
 ///
 /// This reproduces `GetBitsFromFormat` from the uMod source (which credits RS,
@@ -159,6 +475,11 @@ pub fn wrap_dds(
         h[104..108].copy_from_slice(&0xFF00_0000u32.to_le_bytes()); // A
     }
     h[108..112].copy_from_slice(&0x1000u32.to_le_bytes()); // DDSCAPS_TEXTURE
+    if mip_count > 1 {
+        // DDSCAPS_COMPLEX | DDSCAPS_MIPMAP. Many D3D9-era loaders expect both
+        // when MIPMAPCOUNT is set.
+        h[108..112].copy_from_slice(&(0x1000u32 | 0x8 | 0x400000).to_le_bytes());
+    }
     h.extend_from_slice(data);
     h
 }

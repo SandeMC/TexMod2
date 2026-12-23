@@ -131,6 +131,22 @@ pub fn list(buf: &[u8]) -> Result<Vec<ZipMeta>> {
     Ok(out)
 }
 
+/// The archive's EOCD comment, if any (used by ordinary ZIP mods).
+pub fn read_comment(buf: &[u8]) -> Option<String> {
+    let eocd = find_eocd(buf)?;
+    if eocd + 22 > buf.len() {
+        return None;
+    }
+    let clen = u16_at(buf, eocd + 20) as usize;
+    let start = eocd + 22;
+    let end = start.checked_add(clen)?.min(buf.len());
+    if end <= start {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf[start..end]).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Inflate and return a single entry's data.
 pub fn read_meta(buf: &[u8], m: &ZipMeta, password: Option<&[u8]>) -> Result<ZipEntry> {
     let lho = m.local_header_offset;

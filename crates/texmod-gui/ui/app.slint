@@ -1,0 +1,1910 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, Slider, Spinner, TabWidget } from "std-widgets.slint";
+
+export struct PackageRow {
+    name: string,
+    enabled: bool,
+    loading: bool,
+    failed: bool,
+    status: string,
+}
+
+export struct TexRow {
+    hash: int,
+    text: string,
+    image: image,
+}
+
+export struct ProjRow {
+    hash: int,
+    name: string,
+    ext: string,
+    hex: string,
+    size: string,
+    dims: string,
+    fmt: string,
+    warn: string,
+    missing: bool,
+    image: image,
+}
+
+export struct GridRow {
+    indices: [int],
+}
+
+export struct GameRow {
+    name: string,
+    subtitle: string,
+    icon: image,
+    has-icon: bool,
+    initial: string,
+    tint: color,
+    running: bool,
+}
+
+export struct SteamRow {
+    app-id: int,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    initial: string,
+    tint: color,
+}
+
+export struct ExeRow {
+    name: string,
+    detail: string,
+}
+
+// ---------------------------------------------------------------------------
+// Small building blocks (all dark-theme, so the app looks the same everywhere)
+// ---------------------------------------------------------------------------
+
+component GameIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> initial;
+    in property <color> tint: #3b4a6b;
+    in property <length> icon-size: 40px;
+    in property <length> icon-radius: 8px;
+    in property <length> initial-size: 18px;
+
+    width: root.icon-size;
+    height: root.icon-size;
+    border-radius: root.icon-radius;
+    background: root.has-icon ? transparent : root.tint;
+    clip: true;
+
+    if root.has-icon : Image {
+        source: root.icon;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+    if !root.has-icon : Text {
+        text: root.initial;
+        color: #ffffff;
+        font-size: root.initial-size;
+        font-weight: 700;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component GameCard inherits Rectangle {
+    in property <GameRow> game;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 56px;
+    border-radius: 8px;
+    background: root.selected ? #2c2c2c : (hover.has-hover ? #212121 : transparent);
+
+    if root.selected : Rectangle {
+        x: 0;
+        y: 12px;
+        width: 3px;
+        height: root.height - 24px;
+        border-radius: 2px;
+        background: #60cdff;
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+
+        GameIcon {
+            icon: root.game.icon;
+            has-icon: root.game.has-icon;
+            initial: root.game.initial;
+            tint: root.game.tint;
+            icon-size: 40px;
+            icon-radius: 8px;
+            initial-size: 17px;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.game.name;
+                color: root.selected ? #ffffff : #e8e8e8;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Text {
+                text: root.game.subtitle;
+                color: #8a8a8a;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+
+    if root.game.running : Rectangle {
+        x: root.width - 17px;
+        y: 24px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #60cdff;
+    }
+
+    hover := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component NavTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 30px;
+    width: label-text.preferred-width + 30px;
+    border-radius: 7px;
+    background: root.active ? #2c2c2c : (hover.has-hover ? #202020 : transparent);
+
+    label-text := Text {
+        text: root.label;
+        color: root.active ? #ffffff : #9a9a9a;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 400;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hover := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 30px;
+    min-width: label-text.preferred-width + 32px;
+    border-radius: 4px;
+    background: !root.enabled ? #2a2a2a : (root.danger ? (hover.has-hover ? #e07a7a : #c05050) : (hover.has-hover ? #8adcff : #60cdff));
+    opacity: root.enabled ? 1.0 : 0.65;
+
+    label-text := Text {
+        text: root.label;
+        color: !root.enabled ? #7c7c7c : (root.danger ? #ffffff : #06222e);
+        font-size: 13px;
+        font-weight: 600;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hover := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    background: #1a1a1a;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #272727;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text {
+            text: root.title;
+            color: #d8d8d8;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        @children
+    }
+}
+
+component GameHeader inherits Rectangle {
+    in property <bool> has-game: false;
+    in property <GameRow> game;
+    in property <string> path;
+    in property <string> meta;
+    in property <string> install-status;
+    in property <bool> installed: false;
+    in property <bool> install-warn: false;
+    in property <bool> running: false;
+    in property <bool> can-play: false;
+    callback play();
+    callback force-stop();
+    callback toggle-install();
+    callback open-folder();
+    callback remove-game();
+    callback change-exe();
+
+    height: 112px;
+    background: #1a1a1a;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #2a2a2a;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+
+        GameIcon {
+            icon: root.game.icon;
+            has-icon: root.has-game && root.game.has-icon;
+            initial: root.game.initial;
+            tint: root.game.tint;
+            icon-size: 64px;
+            icon-radius: 12px;
+            initial-size: 28px;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.has-game ? root.game.name : "No game selected";
+                color: root.has-game ? #f5f5f5 : #cfcfcf;
+                font-size: 21px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: root.has-game ? root.path : "Add a game or pick one from your Steam library.";
+                color: #8a8a8a;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Text {
+                text: root.has-game ? root.meta : "";
+                color: #6d6d6d;
+                font-size: 11px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    text: root.install-status;
+                    color: root.installed ? #7fe0a5 : (root.install-warn ? #e2b35a : #8a8a8a);
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            width: 340px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                if root.running : PrimaryButton {
+                    label: "Force stop";
+                    danger: true;
+                    enabled: true;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.force-stop(); }
+                }
+                if !root.running : PrimaryButton {
+                    label: "Play";
+                    enabled: root.can-play;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.play(); }
+                }
+                Button {
+                    text: root.installed ? "Uninstall" : "Install";
+                    enabled: root.can-play && !root.running;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.toggle-install(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    text: "Folder";
+                    enabled: root.has-game;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.open-folder(); }
+                }
+                Button {
+                    text: "Change exe…";
+                    enabled: root.has-game && !root.running;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.change-exe(); }
+                }
+                Button {
+                    text: "Remove";
+                    enabled: root.has-game && !root.running;
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    clicked => { root.remove-game(); }
+                }
+            }
+        }
+    }
+}
+
+component EmptyHeader inherits Rectangle {
+    callback add-game();
+    callback open-steam();
+
+    height: 96px;
+    background: #1a1a1a;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #2a2a2a;
+
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 64px;
+            height: 64px;
+            border-radius: 12px;
+            background: #232323;
+            Text {
+                text: "T2";
+                color: #5f6f80;
+                font-size: 22px;
+                font-weight: 800;
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: "No game selected";
+                color: #f0f0f0;
+                font-size: 21px;
+                font-weight: 700;
+            }
+            Text {
+                text: "Add a game or pick one from your Steam library.";
+                color: #8a8a8a;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            width: 340px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Add game…"; height: 32px; clicked => { root.add-game(); } }
+                Button { text: "Steam library…"; height: 32px; clicked => { root.open-steam(); } }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main window
+// ---------------------------------------------------------------------------
+
+export component AppWindow inherits Window {
+    title: "TexMod2";
+    preferred-width: 1120px;
+    preferred-height: 720px;
+    min-width: 940px;
+    min-height: 600px;
+    max-width: 1500px;
+    max-height: 1100px;
+    background: #131313;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    // --- Library ---
+    in-out property <[GameRow]> games: [];
+    in-out property <int> selected-game: -1;
+    in-out property <string> game-search;
+    in-out property <string> game-name;
+    in-out property <string> game-subtitle;
+    in-out property <bool> can-play: false;
+    in-out property <bool> game-running: false;
+    in-out property <int> page: 0;
+
+    // --- Game tab state ---
+    in-out property <string> game-exe;
+    in-out property <int> delivery; // 0 Auto, 1 Inject, 2 ASI, 3 Drop-in
+    in-out property <string> last-used;
+    in-out property <string> install-status;
+    in-out property <bool> installed: false;
+    in-out property <bool> install-warn: false;
+    in-out property <string> delivery-note;
+    in-out property <string> launch-args;
+    in-out property <string> launcher-exe;
+    in-out property <bool> dx9-args;
+    in-out property <bool> launch-via-steam;
+    in-out property <[PackageRow]> packages: [];
+    in-out property <string> package-summary;
+    in-out property <string> package-conflicts;
+    in-out property <string> package-comment;
+
+    // --- Logging tab state ---
+    in-out property <string> out-dir;
+    in-out property <[string]> formats: ["dds", "png", "tga", "bmp", "jpg"];
+    in-out property <int> out-format: 0;
+    in-out property <bool> save-all;
+    in-out property <bool> cache-all;
+    in-out property <bool> filter-drawn;
+    in-out property <bool> overlay-enabled;
+    in-out property <float> overlay-opacity: 100;
+    in-out property <bool> highlight: true;
+    in-out property <string> key-save;
+    in-out property <string> key-overlay;
+    in-out property <string> key-prev;
+    in-out property <string> key-next;
+    in-out property <string> key-reload;
+
+    // --- Build tab state ---
+    in-out property <string> build-dir;
+    in-out property <string> build-manifest;
+    in-out property <bool> build-use-manifest;
+    in-out property <string> build-comment;
+    in-out property <string> build-out;
+    in-out property <string> build-preview;
+    in-out property <bool> build-valid;
+    in-out property <bool> build-loading;
+    in-out property <string> build-progress;
+    in-out property <bool> build-compress;
+    in-out property <bool> build-mipmaps;
+    in-out property <int> build-mode: 0; // 0 new package, 1 update existing
+    in-out property <string> update-base;
+    in-out property <string> update-dir;
+
+    // --- Textures tab state ---
+    in-out property <[TexRow]> textures: [];
+    in-out property <int> selected-tex: -1;
+    in-out property <image> preview;
+    in-out property <string> preview-info;
+    in-out property <string> extract-name;
+    in-out property <string> search;
+    in-out property <int> extract-format: 0;
+    in-out property <int> tex-min-size: 0;
+    in-out property <int> tex-format: 0;
+    in-out property <int> tex-sort: 0;
+    in-out property <string> tex-count;
+    in-out property <[string]> tex-min-labels: ["Any size", "64+", "128+", "256+", "512+", "1024+"];
+    in-out property <[string]> tex-format-labels: ["Any", "DXT1", "DXT3", "DXT5", "ATI1", "ATI2", "A8R8G8B8", "X8R8G8B8", "R5G6B5"];
+    in-out property <[string]> tex-sort-labels: ["Hash", "Size ↓", "Newest", "Format", "Dimensions"];
+
+    in-out property <string> status;
+    in-out property <bool> capturing: false;
+    callback key-captured(string);
+
+    // --- callbacks ---
+    callback select-game(int);
+    callback add-game();
+    callback remove-game();
+    callback open-steam();
+    callback filter-games(string);
+
+    callback choose-game();
+    callback open-game-folder();
+    callback set-delivery(int);
+    callback launch-opts-changed();
+    callback play();
+    callback force-stop();
+    callback toggle-install();
+    callback add-package();
+    callback reload-packages();
+    callback extract-enabled();
+    callback merge-enabled();
+    callback move-package(int, int);
+    callback remove-package(int);
+    callback toggle-package(int, bool);
+
+    callback pick-out-dir();
+    callback set-format(string);
+    callback logging-changed();
+    callback rebind-key(int);
+    callback clear-key(int);
+
+    callback pick-build-folder();
+    callback reload-build();
+    callback set-use-manifest(bool);
+    callback build-package();
+    callback build-options-changed();
+    callback import-package();
+    callback convert-folder();
+    callback split-alpha-folder();
+    callback open-chaos();
+    callback pick-update-base();
+    callback pick-update-folder();
+    callback pick-launcher();
+    callback update-package();
+
+    callback open-explorer();
+
+    callback select-tex(int);
+    callback search-changed(string);
+    callback set-tex-min-size(string);
+    callback set-tex-format(string);
+    callback set-tex-sort(string);
+    callback reset-tex-filters();
+    callback extract-tex();
+    callback save-all-tex();
+
+    FocusScope {
+        key-pressed(event) => {
+            if root.capturing {
+                root.key-captured(event.text);
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                // ======================= SIDEBAR =======================
+                Rectangle {
+                    width: 300px;
+                    background: #181818;
+                    border-width: 0px;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "TexMod2";
+                                color: #ffffff;
+                                font-size: 22px;
+                                font-weight: 800;
+                                letter-spacing: 0.5px;
+                            }
+                        }
+
+                        LineEdit {
+                            text <=> root.game-search;
+                            placeholder-text: "Filter games…";
+                            edited => { root.filter-games(self.text); }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+
+                            VerticalLayout {
+                                spacing: 2px;
+                                for g[i] in root.games : GameCard {
+                                    game: g;
+                                    selected: i == root.selected-game;
+                                    clicked => { root.select-game(i); }
+                                }
+                                if root.games.length == 0 : Text {
+                                    text: root.game-search == "" ? "Your library is empty.\nAdd a game or browse Steam below." : "No games match that filter.";
+                                    color: #777777;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                Button {
+                                    text: "+ Add";
+                                    width: 100%;
+                                    height: 32px;
+                                    enabled: !root.game-running;
+                                    clicked => { root.add-game(); }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                Button {
+                                    text: "Steam…";
+                                    width: 100%;
+                                    height: 32px;
+                                    enabled: !root.game-running;
+                                    clicked => { root.open-steam(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ======================= CONTENT =======================
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: #131313;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+
+                        if root.selected-game >= 0 && root.selected-game < root.games.length : GameHeader {
+                            has-game: true;
+                            game: root.games[root.selected-game];
+                            path: root.game-exe;
+                            meta: root.game-subtitle;
+                            install-status: root.install-status;
+                            installed: root.installed;
+                            install-warn: root.install-warn;
+                            can-play: root.can-play && root.game-exe != "";
+                            running: root.game-running;
+                            play => { root.play(); }
+                            force-stop => { root.force-stop(); }
+                            toggle-install => { root.toggle-install(); }
+                            open-folder => { root.open-game-folder(); }
+                            remove-game => { root.remove-game(); }
+                            change-exe => { root.choose-game(); }
+                        }
+                        if root.selected-game < 0 || root.selected-game >= root.games.length : EmptyHeader {
+                            add-game => { root.add-game(); }
+                            open-steam => { root.open-steam(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            NavTab { label: "Setup"; active: root.page == 0; clicked => { root.page = 0; } }
+                            NavTab { label: "Logging"; active: root.page == 1; clicked => { root.page = 1; } }
+                            NavTab { label: "Build"; active: root.page == 2; clicked => { root.page = 2; } }
+                            NavTab { label: "Textures"; active: root.page == 3; clicked => { root.page = 3; } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+
+                        // ----------------------- SETUP -----------------------
+                        if root.page == 0 : ScrollView {
+                            vertical-stretch: 1;
+
+                            VerticalLayout {
+                                spacing: 10px;
+
+                                if root.selected-game < 0 : Section {
+                                    title: "Getting started";
+                                    Text {
+                                        text: "Pick the game executable with “Add”, or open Steam… and choose a game you already own. TexMod2 shows the game name and icon from the path, and remembers the packages you enable for each game.";
+                                        color: #9a9a9a;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "Add a game…"; height: 30px; clicked => { root.add-game(); } }
+                                        Button { text: "Browse Steam library…"; height: 30px; clicked => { root.open-steam(); } }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 46px;
+                                    background: #1a1a1a;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: #272727;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+                                        cross-axis-alignment: center;
+                                        Text {
+                                            text: "Delivery";
+                                            width: 60px;
+                                            color: #d8d8d8;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        ComboBox {
+                                            model: ["Auto", "Inject", "ASI", "Drop-in"];
+                                            current-index <=> root.delivery;
+                                            enabled: !root.game-running;
+                                            selected(value) => { root.set-delivery(value == "Inject" ? 1 : value == "ASI" ? 2 : value == "Drop-in" ? 3 : 0); }
+                                            width: 132px;
+                                            height: 30px;
+                                        }
+                                        Text {
+                                            text: root.delivery-note;
+                                            color: #7e7e7e;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.last-used == "" ? "" : "last: " + root.last-used;
+                                            color: #777777;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Section {
+                                    title: "Packages";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        Button { text: "Add packages…"; height: 28px; enabled: !root.cache-all; clicked => { root.add-package(); } }
+                                        Button { text: "Reload"; height: 28px; enabled: !root.cache-all; clicked => { root.reload-packages(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if root.cache-all : Text {
+                                        text: "Cache originals is on — TPF packages are disabled for this session.";
+                                        color: #e6963c;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.package-summary != "" : Text {
+                                        text: root.package-summary;
+                                        color: #8a8a8a;
+                                        font-size: 11px;
+                                    }
+                                    if root.package-conflicts != "" : Text {
+                                        text: root.package-conflicts;
+                                        color: #e0a050;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.package-comment != "" : Text {
+                                        text: root.package-comment;
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.packages.length == 0 : Text {
+                                        text: "No packages loaded. Enabled packages are remembered per game.";
+                                        color: #7e7e7e;
+                                        font-size: 12px;
+                                    }
+                                    for p[i] in root.packages : Rectangle {
+                                        height: 36px;
+                                        border-radius: 6px;
+                                        background: #202020;
+                                        opacity: root.cache-all ? 0.45 : 1.0;
+
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 8px;
+                                            spacing: 4px;
+                                            cross-axis-alignment: center;
+                                            Button { text: "↑"; width: 30px; height: 28px; enabled: !root.cache-all; clicked => { root.move-package(i, -1); } }
+                                            Button { text: "↓"; width: 30px; height: 28px; enabled: !root.cache-all; clicked => { root.move-package(i, 1); } }
+                                            Button { text: "×"; width: 30px; height: 28px; enabled: !root.cache-all; clicked => { root.remove-package(i); } }
+                                            Rectangle { width: 10px; }
+                                            CheckBox {
+                                                text: p.name;
+                                                checked: p.enabled;
+                                                enabled: !root.cache-all && !p.loading && !p.failed;
+                                                toggled => { root.toggle-package(i, self.checked); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if p.status != "" : Text {
+                                                text: p.status;
+                                                color: p.failed ? #ff8080 : #9a9a9a;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-alignment: right;
+                                            }
+                                            if p.loading : Spinner {
+                                                width: 20px;
+                                                height: 20px;
+                                                indeterminate: true;
+                                            }
+                                            if p.failed : Rectangle {
+                                                width: 16px;
+                                                height: 16px;
+                                                border-radius: 8px;
+                                                background: #5a2a2a;
+                                                Text {
+                                                    text: "!";
+                                                    color: #ff9a9a;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Section {
+                                    title: "Launch options";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Launcher"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit {
+                                            text <=> root.launcher-exe;
+                                            enabled: !root.game-running;
+                                            placeholder-text: "optional launcher exe ? wait for the game, then inject";
+                                            horizontal-stretch: 1;
+                                            edited => { root.launch-opts-changed(); }
+                                        }
+                                        Button { text: "Browse…"; height: 30px; enabled: !root.game-running; clicked => { root.pick-launcher(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit {
+                                            text <=> root.launch-args;
+                                            enabled: !root.game-running;
+                                            placeholder-text: "extra arguments, e.g. -windowed";
+                                            horizontal-stretch: 1;
+                                            edited => { root.launch-opts-changed(); }
+                                        }
+                                        CheckBox {
+                                            text: "Add DX9 switches";
+                                            checked <=> root.dx9-args;
+                                            enabled: !root.game-running;
+                                            toggled => { root.launch-opts-changed(); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        CheckBox {
+                                            text: "Launch through Steam";
+                                            checked <=> root.launch-via-steam;
+                                            enabled: !root.game-running;
+                                            toggled => { root.launch-opts-changed(); }
+                                        }
+                                        Text {
+                                            text: "if used, Inject delivery is unavailable";
+                                            color: #7e7e7e;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+
+                                Rectangle { vertical-stretch: 1; }
+                            }
+                        }
+
+                        // ----------------------- LOGGING -----------------------
+                        if root.page == 1 : ScrollView {
+                            vertical-stretch: 1;
+
+                            VerticalLayout {
+                                spacing: 10px;
+
+                                Section {
+                                    title: "Output";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit { text <=> root.out-dir; horizontal-stretch: 1; }
+                                        Button { text: "Browse…"; height: 30px; clicked => { root.pick-out-dir(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { text: "Format:"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; }
+                                        ComboBox {
+                                            model: root.formats;
+                                            current-index <=> root.extract-format;
+                                            selected(value) => { root.set-format(value); }
+                                            min-width: 110px;
+                                            max-width: 130px;
+                                        }
+                                    }
+                                    CheckBox { text: "Save all textures as they load"; checked <=> root.save-all; toggled => { root.logging-changed(); } }
+                                    CheckBox { text: "Cache originals for explorer comparison (launch with no packages)"; checked <=> root.cache-all; toggled => { root.logging-changed(); } }
+                                    CheckBox { text: "Only log textures the game actually draws"; checked <=> root.filter-drawn; toggled => { root.logging-changed(); } }
+                                }
+
+                                Section {
+                                    title: "Overlay";
+                                    CheckBox { text: "Enable the in-game overlay"; checked <=> root.overlay-enabled; toggled => { root.logging-changed(); } }
+                                    CheckBox { text: "Highlight the selected texture in-game"; checked <=> root.highlight; toggled => { root.logging-changed(); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Opacity"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; min-width: 66px; }
+                                        Slider { value <=> root.overlay-opacity; minimum: 1; maximum: 100; horizontal-stretch: 1; }
+                                        Text { text: "\{round(root.overlay-opacity)}%"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 40px; }
+                                    }
+                                }
+
+                                Section {
+                                    title: "In-game keys";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Overlay"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        Button { text: root.key-overlay; min-width: 120px; max-width: 160px; height: 28px; clicked => { root.rebind-key(1); } }
+                                        Button { text: "Clear"; width: 70px; height: 28px; clicked => { root.clear-key(1); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Previous"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        Button { text: root.key-prev; min-width: 120px; max-width: 160px; height: 28px; clicked => { root.rebind-key(2); } }
+                                        Button { text: "Clear"; width: 70px; height: 28px; clicked => { root.clear-key(2); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Next"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        Button { text: root.key-next; min-width: 120px; max-width: 160px; height: 28px; clicked => { root.rebind-key(3); } }
+                                        Button { text: "Clear"; width: 70px; height: 28px; clicked => { root.clear-key(3); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Reload"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        Button { text: root.key-reload; min-width: 120px; max-width: 160px; height: 28px; clicked => { root.rebind-key(4); } }
+                                        Button { text: "Clear"; width: 70px; height: 28px; clicked => { root.clear-key(4); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Save"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        Button { text: root.key-save; min-width: 120px; max-width: 160px; height: 28px; clicked => { root.rebind-key(0); } }
+                                        Button { text: "Clear"; width: 70px; height: 28px; clicked => { root.clear-key(0); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+
+                                Rectangle { vertical-stretch: 1; }
+                            }
+                        }
+
+                        // ----------------------- BUILD -----------------------
+                        if root.page == 2 : ScrollView {
+                            vertical-stretch: 1;
+
+                            VerticalLayout {
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    NavTab {
+                                        label: "New package";
+                                        active: root.build-mode == 0;
+                                        clicked => { root.build-mode = 0; }
+                                    }
+                                    NavTab {
+                                        label: "Update existing package";
+                                        active: root.build-mode == 1;
+                                        clicked => { root.build-mode = 1; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+
+                                if root.build-mode == 0 : VerticalLayout {
+                                    spacing: 10px;
+
+                                Section {
+                                    title: "1 · Start from a folder or a package";
+                                    Text {
+                                        text: "Open a texture folder to edit, or import a .tpf/.zip as a project. Extract/Merge use the packages enabled on the Setup page.";
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit { text <=> root.build-dir; horizontal-stretch: 1; }
+                                        Button { text: "Browse…"; height: 30px; clicked => { root.pick-build-folder(); } }
+                                        Button { text: "Reload"; height: 30px; clicked => { root.reload-build(); } }
+                                    }
+                                    if root.build-manifest != "" : HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Manifest: " + root.build-manifest; color: #9a9a9a; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                        Button { text: "Use it"; width: 80px; height: 26px; enabled: !root.build-use-manifest; clicked => { root.set-use-manifest(true); } }
+                                        Button { text: "Ignore"; width: 80px; height: 26px; enabled: root.build-use-manifest; clicked => { root.set-use-manifest(false); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "Import .tpf/.zip…"; height: 30px; clicked => { root.import-package(); } }
+                                        Button { text: "Extract enabled packages…"; height: 30px; clicked => { root.extract-enabled(); } }
+                                        Button { text: "Merge enabled packages…"; height: 30px; clicked => { root.merge-enabled(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if root.build-loading : Spinner { width: 18px; height: 18px; indeterminate: true; }
+                                        if root.build-progress != "" : Text { text: root.build-progress; color: #8a8a8a; font-size: 11px; vertical-alignment: center; }
+                                    }
+                                    Text {
+                                        text: root.build-preview;
+                                        color: root.build-valid ? #8a8a8a : #c08050;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Section {
+                                    title: "2 · Edit textures";
+                                    Text {
+                                        text: "The texture explorer renames files safely: the manifest keeps each hash bound to its file. Conversions and alpha splitting rewrite the file in place.";
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "Open texture explorer…"; height: 30px; enabled: root.build-valid; clicked => { root.open-explorer(); } }
+                                        Button { text: "Convert folder to DDS"; height: 30px; enabled: root.build-valid; clicked => { root.convert-folder(); } }
+                                        Button { text: "Split alpha"; height: 30px; enabled: root.build-valid; clicked => { root.split-alpha-folder(); } }
+                                        Button { text: "Chaos Mix…"; height: 30px; clicked => { root.open-chaos(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+
+                                Section {
+                                    title: "3 · Build the package";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Comment"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit { text <=> root.build-comment; horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Output"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit { text <=> root.build-out; horizontal-stretch: 1; }
+                                    }
+                                    Text {
+                                        text: "Output ending in .zip writes a uMod-compatible ZIP; otherwise .tpf.";
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        CheckBox {
+                                            text: "Compress loose images to DDS";
+                                            checked <=> root.build-compress;
+                                            toggled => { root.build-options-changed(); }
+                                        }
+                                        CheckBox {
+                                            text: "Mipmaps (build + conversions)";
+                                            checked <=> root.build-mipmaps;
+                                            toggled => { root.build-options-changed(); }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "Build package"; height: 30px; enabled: root.build-valid; clicked => { root.build-package(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                                }
+
+                                if root.build-mode == 1 : Section {
+                                    title: "Update an existing package";
+                                    Text {
+                                        text: "Overlay a folder of edited textures onto a base .tpf, without rebuilding the whole project. Every file whose name carries a hash (NAME_0xHASH.ext) replaces that texture; the base package's comment is preserved.";
+                                        color: #9a9a9a;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Base .tpf"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit { text <=> root.update-base; horizontal-stretch: 1; placeholder-text: "the package to update"; }
+                                        Button { text: "Browse…"; height: 30px; clicked => { root.pick-update-base(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Edits"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit { text <=> root.update-dir; horizontal-stretch: 1; placeholder-text: "folder of hash-named textures"; }
+                                        Button { text: "Browse…"; height: 30px; clicked => { root.pick-update-folder(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Output"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 66px; }
+                                        LineEdit { text <=> root.build-out; horizontal-stretch: 1; placeholder-text: "updated package path (.tpf or .zip)"; }
+                                    }
+                                    Text {
+                                        text: "Every file whose name carries a hash (NAME_0xHASH.ext) is overlaid; other files are ignored.";
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "Update package"; height: 30px; clicked => { root.update-package(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+
+                                Rectangle { vertical-stretch: 1; }
+                            }
+                        }
+
+                        // ----------------------- TEXTURES -----------------------
+                        if root.page == 3 : HorizontalLayout {
+                            vertical-stretch: 1;
+                            spacing: 12px;
+
+                            Rectangle {
+                                width: 340px;
+                                vertical-stretch: 1;
+                                clip: true;
+                                background: #1a1a1a;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: #272727;
+
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    Text { text: root.tex-count; color: #7e7e7e; font-size: 11px; }
+                                    if root.textures.length == 0 : Text {
+                                        text: "No textures captured yet. Start the game through TexMod2, then they appear here as they load.";
+                                        color: #7e7e7e;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    ListView {
+                                        vertical-stretch: 1;
+                                        min-height: 180px;
+                                        for t[i] in root.textures : Rectangle {
+                                            height: 48px;
+                                            border-radius: 6px;
+                                            background: i == root.selected-tex ? #2b4a6b : transparent;
+                                            HorizontalLayout {
+                                                padding: 4px;
+                                                spacing: 8px;
+                                                Image { source: t.image; width: 40px; height: 40px; }
+                                                Text { text: t.text; color: #d8d8d8; font-size: 12px; vertical-alignment: center; }
+                                            }
+                                            TouchArea { clicked => { root.select-tex(i); } }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: #1a1a1a;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: #272727;
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Image {
+                                        source: root.preview;
+                                        min-width: 256px;
+                                        min-height: 256px;
+                                        max-width: 420px;
+                                        max-height: 420px;
+                                        image-fit: contain;
+                                    }
+                                    Text { text: root.preview-info; color: #8a8a8a; font-size: 12px; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Name"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 50px; }
+                                        LineEdit { text <=> root.extract-name; horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ComboBox {
+                                            model: root.formats;
+                                            current-index <=> root.extract-format;
+                                            selected(value) => { root.set-format(value); }
+                                            width: 110px;
+                                        }
+                                        Button { text: "Extract selected"; height: 30px; clicked => { root.extract-tex(); } }
+                                        Button { text: "Save all"; height: 30px; clicked => { root.save-all-tex(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ======================= STATUS BAR =======================
+            Rectangle {
+                height: 30px;
+                background: #181818;
+                border-width: 1px;
+                border-color: #222222;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    Text {
+                        text: root.status;
+                        color: #a0a0a0;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Manifest prompt (separate small window so it cannot be hidden by the page)
+// ---------------------------------------------------------------------------
+
+export component ManifestWindow inherits Window {
+    title: "Manifest found";
+    preferred-width: 620px;
+    preferred-height: 300px;
+    min-width: 520px;
+    min-height: 240px;
+    background: #1d1d1d;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    in-out property <string> heading;
+    in-out property <string> detail;
+
+    callback use-manifest();
+    callback ignore-manifest();
+    callback request-close();
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Text { text: root.heading; color: #ffffff; font-size: 17px; font-weight: 700; }
+        Text { text: root.detail; color: #bfbfbf; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Cancel"; height: 30px; clicked => { root.request-close(); } }
+            Button { text: "Ignore manifest"; height: 30px; clicked => { root.ignore-manifest(); } }
+            PrimaryButton { label: "Use manifest"; height: 30px; clicked => { root.use-manifest(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Steam library picker
+// ---------------------------------------------------------------------------
+
+export component SteamWindow inherits Window {
+    title: "Steam library";
+    preferred-width: 1020px;
+    preferred-height: 660px;
+    min-width: 820px;
+    min-height: 520px;
+    background: #131313;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    in-out property <[SteamRow]> rows: [];
+    in-out property <string> search;
+    in-out property <bool> loading: false;
+    in-out property <string> note;
+    in-out property <int> selected: -1;
+    in-out property <[ExeRow]> exes: [];
+    in-out property <bool> exes-loading: false;
+    in-out property <int> exe-index: 0;
+    in-out property <string> detail-name;
+    in-out property <string> detail-meta;
+    in-out property <string> detail-folder;
+    in-out property <bool> in-library: false;
+
+    callback search-changed(string);
+    callback select(int);
+    callback pick-exe(int);
+    callback add-selected();
+    callback refresh();
+    callback request-close();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Steam library";
+                color: #ffffff;
+                font-size: 21px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.note;
+                color: #7e7e7e;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            LineEdit {
+                width: 220px;
+                text <=> root.search;
+                placeholder-text: "Filter…";
+                edited => { root.search-changed(self.text); }
+            }
+            Button { text: "Refresh"; height: 30px; clicked => { root.refresh(); } }
+            Button { text: "Close"; height: 30px; clicked => { root.request-close(); } }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // ---------------- game list ----------------
+            Rectangle {
+                width: 55%;
+                background: #181818;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #272727;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+
+                    if root.loading : Text {
+                        text: "Scanning your Steam libraries…";
+                        color: #8a8a8a;
+                        font-size: 12px;
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for g[i] in root.rows : Rectangle {
+                                height: 50px;
+                                border-radius: 8px;
+                                background: i == root.selected ? #2c2c2c : (row-hover.has-hover ? #202020 : transparent);
+                                clip: true;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 10px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        width: 64px;
+                                        height: 36px;
+                                        border-radius: 6px;
+                                        background: g.tint;
+                                        clip: true;
+                                        if g.has-icon : Image {
+                                            source: g.icon;
+                                            width: 100%;
+                                            height: 100%;
+                                            image-fit: cover;
+                                        }
+                                        if !g.has-icon : Text {
+                                            text: g.initial;
+                                            color: #ffffff;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            width: 100%;
+                                            height: 100%;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 0px;
+                                        Text {
+                                            text: g.name;
+                                            color: i == root.selected ? #ffffff : #e8e8e8;
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: "App " + g.app-id;
+                                            color: #7e7e7e;
+                                            font-size: 10px;
+                                        }
+                                    }
+                                }
+
+                                row-hover := TouchArea {
+                                    clicked => { root.select(i); }
+                                }
+                            }
+                            if !root.loading && root.rows.length == 0 : Text {
+                                text: root.note == "" ? "No installed Steam games found." : root.note;
+                                color: #7e7e7e;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- details ----------------
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #1a1a1a;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #272727;
+
+                if root.selected >= 0 && root.selected < root.rows.length : VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    Rectangle {
+                        height: 150px;
+                        border-radius: 8px;
+                        background: #242424;
+                        clip: true;
+                        if root.rows[root.selected].has-icon : Image {
+                            source: root.rows[root.selected].icon;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                        }
+                    }
+
+                    Text {
+                        text: root.detail-name;
+                        color: #ffffff;
+                        font-size: 18px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.detail-meta;
+                        color: #8a8a8a;
+                        font-size: 11px;
+                    }
+                    Text {
+                        text: root.detail-folder;
+                        color: #6d6d6d;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Game executable";
+                        color: #d8d8d8;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    if root.exes-loading : Text {
+                        text: "Scanning executables…";
+                        color: #8a8a8a;
+                        font-size: 11px;
+                    }
+                    if !root.exes-loading && root.exes.length == 0 : Text {
+                        text: "No executable found in the install folder. Add the game and use “Change exe…” in the game bar.";
+                        color: #c8a24a;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for e[i] in root.exes : Rectangle {
+                                height: 40px;
+                                border-radius: 6px;
+                                background: i == root.exe-index ? #2b4a6b : (exe-hover.has-hover ? #202020 : transparent);
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text { text: e.name; color: #e8e8e8; font-size: 12px; overflow: elide; }
+                                        Text { text: e.detail; color: #7e7e7e; font-size: 10px; overflow: elide; }
+                                    }
+                                }
+
+                                exe-hover := TouchArea {
+                                    clicked => { root.pick-exe(i); }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Button {
+                            text: root.in-library ? "Select in library" : "Add to library";
+                            height: 32px;
+                            enabled: root.exes.length > 0;
+                            clicked => { root.add-selected(); }
+                        }
+                        if root.in-library : Text {
+                            text: "Already in your library.";
+                            color: #7e7e7e;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                if root.selected < 0 || root.selected >= root.rows.length : VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: "Pick a game";
+                        color: #cfcfcf;
+                        font-size: 16px;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "TexMod2 shows the executables it finds in the install folder; pick the one that renders the game, then add it to your library.";
+                        color: #7e7e7e;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chaos Mix (random texture transplant)
+// ---------------------------------------------------------------------------
+
+export component ChaosWindow inherits Window {
+    title: "Chaos Mix";
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 640px;
+    min-height: 480px;
+    background: #131313;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    in-out property <string> source;
+    in-out property <string> output;
+    in-out property <float> percent: 100;
+    in-out property <float> source-percent: 100;
+    in-out property <int> match-mode: 0;
+    in-out property <string> target-info;
+    in-out property <string> status;
+    in-out property <bool> running: false;
+    in-out property <bool> add-package: true;
+
+    callback browse-source();
+    callback browse-output();
+    callback generate();
+    callback request-close();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text { text: "Chaos Mix"; font-size: 20px; font-weight: 800; color: #ffffff; }
+        Text {
+            text: "1. Extract the textures from a donor game (Textures tab - Save All, or select and export your chosen textures using the overlay)\n2. Launch the target game at least once with TexMod2 and make sure all the textures you want to see replaced were loaded by the game at least once. You can close the game after that.\n3. Generate the mix using the buttons below, then ensure it's enabled in Setup and start the game with TexMod2 - you should now see the Chaos Mix in action.";
+            color: #9a9a9a;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        Text { text: "1 - Donor folder"; color: #d8d8d8; font-weight: 600; font-size: 12px; }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit { text <=> root.source; horizontal-stretch: 1; placeholder-text: "folder of DDS/PNG/JPG/BMP/TGA textures"; }
+            Button { text: "Browse…"; height: 30px; clicked => { root.browse-source(); } }
+        }
+
+        Text { text: "2 - Target game"; color: #d8d8d8; font-weight: 600; font-size: 12px; }
+        Text { text: root.target-info; color: #9a9a9a; font-size: 11px; wrap: word-wrap; }
+
+        Text { text: "3 - Mix options"; color: #d8d8d8; font-weight: 600; font-size: 12px; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Donors"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 60px; }
+            Slider { value <=> root.source-percent; minimum: 1; maximum: 100; horizontal-stretch: 1; }
+            Text { text: "\{round(root.source-percent)}%"; color: #d8d8d8; font-size: 12px; width: 42px; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Replace"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 60px; }
+            Slider { value <=> root.percent; minimum: 1; maximum: 100; horizontal-stretch: 1; }
+            Text { text: "\{round(root.percent)}%"; color: #d8d8d8; font-size: 12px; width: 42px; vertical-alignment: center; }
+        }
+        ComboBox {
+            model: ["Same size (safest)", "Same aspect ratio (rescaled)", "Any size/aspect (unsafe, rescaled)"];
+            current-index <=> root.match-mode;
+            width: 320px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Output"; color: #9a9a9a; font-size: 12px; vertical-alignment: center; width: 60px; }
+            LineEdit { text <=> root.output; horizontal-stretch: 1; }
+            Button { text: "Browse…"; height: 30px; clicked => { root.browse-output(); } }
+        }
+        CheckBox { text: "Add the mix to the target game's package list"; checked <=> root.add-package; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            if root.running : Spinner { width: 18px; height: 18px; indeterminate: true; }
+            Text { text: root.status; color: #9a9a9a; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; height: 30px; clicked => { root.request-close(); } }
+            PrimaryButton {
+                label: "Generate chaos mix";
+                height: 30px;
+                enabled: !root.running;
+                clicked => { root.generate(); }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Texture explorer (separate window)
+// ---------------------------------------------------------------------------
+
+export component ExplorerWindow inherits Window {
+    title: "Texture explorer";
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    min-width: 900px;
+    min-height: 650px;
+    background: #131313;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    in-out property <[ProjRow]> rows: [];
+    in-out property <[GridRow]> grid-rows: [];
+    in-out property <int> view: 0; // 0 list, 1 grid
+    in-out property <float> grid-size: 96;
+    in-out property <int> sel: -1;
+    in-out property <bool> loading: false;
+    in-out property <string> progress;
+    in-out property <image> original-preview;
+    in-out property <string> original-status;
+    in-out property <bool> has-original: false;
+    in-out property <string> sel-name;
+    in-out property <string> sel-hash;
+
+    callback request-close();
+    callback view-changed(int);
+    callback reload();
+    callback build();
+    callback rename(int, string);
+    callback convert(int, string);
+    callback split-alpha(int);
+    callback search-changed(string);
+    callback open-folder();
+    callback load-more();
+    callback select-row(int);
+    callback save-original();
+
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 10px;
+
+        VerticalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "\{rows.length} textures"; vertical-alignment: center; }
+                if root.loading : Spinner { width: 18px; height: 18px; indeterminate: true; }
+                if root.progress != "" : Text { text: root.progress; color: #8a8a8a; font-size: 11px; vertical-alignment: center; }
+                Button { text: "List"; max-width: 64px; clicked => { root.view-changed(0); } }
+                Button { text: "Grid"; max-width: 64px; clicked => { root.view-changed(1); } }
+                Text { text: "Size:"; vertical-alignment: center; }
+                Slider { value <=> root.grid-size; minimum: 48; maximum: 256; width: 120px; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Reload"; max-width: 80px; clicked => { root.reload(); } }
+                Button { text: "Open folder"; max-width: 100px; clicked => { root.open-folder(); } }
+                Button { text: "Build package"; max-width: 120px; clicked => { root.build(); } }
+            }
+
+            if root.view == 0 : ListView {
+                for p[i] in root.rows : HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 82px;
+                        height: 28px;
+                        Text { text: p.hex; vertical-alignment: center; }
+                        TouchArea { clicked => { root.select-row(i); } }
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        Image { source: p.image; width: 100%; height: 100%; image-fit: contain; }
+                        TouchArea { clicked => { root.select-row(i); } }
+                    }
+                    LineEdit { text: p.name; min-width: 130px; max-width: 220px; edited => { root.rename(i, self.text); } }
+                    Text { text: "." + p.ext; vertical-alignment: center; min-width: 34px; }
+                    Text { text: p.size; vertical-alignment: center; min-width: 60px; }
+                    Text { text: p.dims; vertical-alignment: center; min-width: 70px; }
+                    Text {
+                        text: p.warn != "" ? p.warn : p.fmt;
+                        vertical-alignment: center;
+                        color: p.warn != "" ? #e6963c : #ccc;
+                    }
+                    if p.missing : Text { text: "missing"; color: red; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            if root.view == 1 : ListView {
+                for row[i] in root.grid-rows : Rectangle {
+                    height: root.grid-size * 1px + 52px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-left: 2px;
+                        padding-right: 2px;
+                        for cell[j] in row.indices : Rectangle {
+                            width: (parent.width - 56px) / 5;
+                            height: root.grid-size * 1px + 44px;
+                            background: cell == root.sel ? #2b4a6b : transparent;
+                            border-radius: 6px;
+                            if cell >= 0 && cell < root.rows.length : VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Image {
+                                    source: root.rows[cell].image;
+                                    width: 100%;
+                                    height: root.grid-size * 1px;
+                                    image-fit: contain;
+                                }
+                                Text { text: root.rows[cell].name + "." + root.rows[cell].ext; font-size: 11px; horizontal-alignment: center; overflow: elide; }
+                                Text { text: root.rows[cell].dims + " · " + root.rows[cell].fmt; font-size: 10px; color: #888; horizontal-alignment: center; overflow: elide; }
+                            }
+                            if cell >= 0 && cell < root.rows.length : TouchArea { clicked => { root.select-row(cell); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 400px;
+            background: #1a1a1a;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #2a2a2a;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+
+                if root.sel >= 0 && root.sel < root.rows.length : VerticalLayout {
+                    spacing: 6px;
+                    Text { text: root.sel-hash; color: #ffffff; font-size: 16px; font-weight: 700; }
+                    Text {
+                        text: root.sel-name + "  ·  " + root.rows[root.sel].dims + "  ·  " + root.rows[root.sel].fmt;
+                        color: #9a9a9a;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                    Text { text: "Edited replacement"; color: #d8d8d8; font-size: 12px; font-weight: 600; }
+                    Image {
+                        source: root.rows[root.sel].image;
+                        width: 100%;
+                        height: 165px;
+                        image-fit: contain;
+                    }
+                    Text { text: "Original in game"; color: #d8d8d8; font-size: 12px; font-weight: 600; }
+                    if root.has-original : Image {
+                        source: root.original-preview;
+                        width: 100%;
+                        height: 165px;
+                        image-fit: contain;
+                    }
+                    if !root.has-original : Rectangle {
+                        height: 165px;
+                        background: #222222;
+                        border-radius: 6px;
+                        Text {
+                            text: root.original-status;
+                            color: #8a8a8a;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.has-original : Text {
+                        text: root.original-status;
+                        color: #7e7e7e;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Save original"; height: 28px; clicked => { root.save-original(); } }
+                        ComboBox {
+                            model: ["dds", "png", "bmp", "tga", "jpg"];
+                            current-index: 0;
+                            selected(value) => { root.convert(root.sel, value); }
+                            width: 80px;
+                        }
+                        Button { text: "Split alpha"; height: 28px; clicked => { root.split-alpha(root.sel); } }
+                    }
+                }
+                if root.sel < 0 || root.sel >= root.rows.length : VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text { text: "Select a texture"; color: #cfcfcf; font-size: 16px; horizontal-alignment: center; }
+                    Text {
+                        text: "Click a row or thumbnail to compare the edited replacement with the original game texture.";
+                        color: #7e7e7e;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Button { text: "Close"; height: 30px; clicked => { root.request-close(); } }
+            }
+        }
+    }
+}

@@ -5,8 +5,13 @@ edition = "2021"
 publish = false
 
 # Standalone crate: keep it out of the main workspace so cross-platform builds
-# are unaffected (it links d3d9 and is Windows/x86 only).
+# are unaffected (it links d3d9 and builds for Windows x86/x64).
 [workspace]
+
+[lib]
+name = "d3d9wrapper"
+path = "src/wrapper.rs"
+crate-type = ["cdylib"]
 
 [[bin]]
 name = "d3d9test"

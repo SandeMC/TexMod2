@@ -14,3 +14,11 @@ crate-type = ["cdylib", "rlib"]
 texmod-core = { path = "../../crates/texmod-core" }
 texmod-host = { path = "../../crates/texmod-host" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+
+[build-dependencies]
+cc = "1"
+
+# Vendored Dear ImGui (MIT). The in-game overlay is built from these C++ sources
+# by build.rs; see backends/dx9/vendor/imgui/LICENSE.txt.
+[package.metadata.vendor]
+imgui = "v1.91.9b"

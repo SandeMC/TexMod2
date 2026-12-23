@@ -2,6 +2,11 @@ target/
 **/*.rs.bk
 Cargo.lock.orig
 
+# Local build/staging output and agent working files
+/dist/
+/.scratch/
+/.agents/
+
 # Study-only reference material and test fixtures must never be committed or
 # shipped. See docs/re and README for the interop facts recovered into src/.
 /reference/
@@ -11,5 +16,6 @@ Cargo.lock.orig
 .vscode/
 .idea/
 *.swp
+.DS_Store
 Thumbs.db
 Desktop.ini

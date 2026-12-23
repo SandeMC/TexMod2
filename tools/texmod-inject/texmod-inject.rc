@@ -1,0 +1,35 @@
+// Version metadata for texmod-inject.exe. The numbers are spelled out instead of
+// including <windows.h> so `rc.exe` works without a configured INCLUDE path.
+// VOS_NT_WINDOWS32 = 0x00040004, VFT_APP = 1, VFT2_UNKNOWN = 0.
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x00040004L
+FILETYPE        0x00000001L
+FILESUBTYPE     0x00000000L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "TexMod2 contributors"
+            VALUE "FileDescription",  "TexMod2 Direct3D 9 injection helper (MIT, open source)"
+            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "InternalName",     "texmod-inject"
+            VALUE "LegalCopyright",   "MIT License - TexMod2 project"
+            VALUE "OriginalFilename", "texmod-inject.exe"
+            VALUE "ProductName",      "TexMod2"
+            VALUE "ProductVersion",   "0.1.0.0"
+            VALUE "Comments",         "Starts a game and loads texmod_dx9.dll into it; writes no files."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+1 24 "texmod-inject.manifest"

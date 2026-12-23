@@ -118,6 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn installs_proxy_and_restores_original() {
         let dir = std::env::temp_dir().join(format!("texmod2-launch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
