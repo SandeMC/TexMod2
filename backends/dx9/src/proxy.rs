@@ -3658,7 +3658,18 @@ extern "system" fn hook_set_texture(
     }
     let f: extern "system" fn(*mut c_void, u32, *mut c_void) -> HRESULT =
         unsafe { std::mem::transmute(orig) };
+    set_texture_pipeline(f, this, stage, texture)
+}
 
+/// Run a game `SetTexture` through capture, picking, highlight, debug and
+/// replacement handling. Split from the hook so tests can exercise the
+/// bookkeeping against a stub binding function instead of a live device.
+fn set_texture_pipeline(
+    f: extern "system" fn(*mut c_void, u32, *mut c_void) -> HRESULT,
+    this: *mut c_void,
+    stage: u32,
+    texture: *mut c_void,
+) -> HRESULT {
     // While the overlay renders, ImGui and our thumbnails set textures too;
     // don't let those hit the replacement/filter path.
     if capture_suspended() {
@@ -3677,6 +3688,13 @@ extern "system" fn hook_set_texture(
         if probe {
             unsafe { probe_texture_into(texture, texture) };
         }
+    }
+
+    // Record the game's original binding before any substitution returns: the
+    // `*` filter is about what the game drew, not which texture we forwarded
+    // (picker mask, green highlight, test pattern or package replacement).
+    if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
+        track_drawn(texture);
     }
 
     // Viewport picking: on the scan frames, masked textures are replaced with a
@@ -3711,15 +3729,9 @@ extern "system" fn hook_set_texture(
         }
     }
 
-    // No mods loaded: zero-overhead pass-through (still track the `*` filter).
+    // No mods loaded: zero-overhead pass-through.
     if !HAS_REPLACEMENTS.load(Ordering::Acquire) {
-        if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
-            track_drawn(texture);
-        }
         return f(this, stage, texture);
-    }
-    if FILTER_DRAWN.load(Ordering::Relaxed) && !texture.is_null() {
-        track_drawn(texture);
     }
     if let Some(replacement) = replacement_for(texture) {
         return f(this, stage, replacement);
@@ -4680,9 +4692,25 @@ mod capture_filter_tests {
 #[cfg(test)]
 mod filter_flag_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::Mutex;
+
+    /// These tests share the proxy's global state, so they must not interleave.
+    static STATE_LOCK: Mutex<()> = Mutex::new(());
+    static BOUND_TEXTURE: AtomicUsize = AtomicUsize::new(0);
+
+    extern "system" fn stub_set_texture(
+        _this: *mut c_void,
+        _stage: u32,
+        texture: *mut c_void,
+    ) -> HRESULT {
+        BOUND_TEXTURE.store(texture as usize, AtomicOrdering::Release);
+        S_OK
+    }
 
     #[test]
     fn filter_flag_lists_drawn_and_ignores_stale_revisions() {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut st = state_lock();
             st.order = vec![11, 12, 13];
@@ -4724,6 +4752,67 @@ mod filter_flag_tests {
             st.drawn.clear();
         }
         FILTER_DRAWN.store(false, Ordering::Release);
+    }
+
+    /// A selected texture is bound as our green highlight copy; it is still a
+    /// texture the game drew this frame and must stay in the `*` filtered list.
+    #[test]
+    fn filter_lists_selected_texture_after_highlight_substitution() {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ptr = 0x1234usize;
+        let hash = 0xD00D_1234u32;
+        let green = 0x5678usize as *mut c_void;
+        {
+            let mut st = state_lock();
+            st.order = vec![ptr];
+            st.hashes.insert(ptr, hash);
+            st.dims.insert(ptr, (64, 64, 21));
+            st.times.insert(hash, 1);
+            st.selected.clear();
+            st.selected.insert(hash);
+            st.tint_cache.insert((ptr, hash), green);
+            st.drawn.clear();
+            st.filter_drawn = true;
+        }
+        FILTER_DRAWN.store(true, Ordering::Release);
+        TINT_ON.store(true, Ordering::Release);
+        HAS_REPLACEMENTS.store(false, Ordering::Release);
+        BOUND_TEXTURE.store(0, AtomicOrdering::Release);
+
+        let hr = set_texture_pipeline(
+            stub_set_texture,
+            std::ptr::null_mut(),
+            0,
+            ptr as *mut c_void,
+        );
+
+        assert_eq!(hr, S_OK);
+        assert_eq!(
+            BOUND_TEXTURE.load(AtomicOrdering::Acquire),
+            green as usize,
+            "the selected texture should still be forwarded as its highlight copy"
+        );
+        assert!(
+            state_lock().drawn.contains(&hash),
+            "the original game texture binding must still count as drawn"
+        );
+        let list = overlay_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, hash);
+
+        {
+            let mut st = state_lock();
+            st.order.clear();
+            st.hashes.clear();
+            st.dims.clear();
+            st.times.clear();
+            st.selected.clear();
+            st.tint_cache.clear();
+            st.drawn.clear();
+            st.filter_drawn = false;
+        }
+        FILTER_DRAWN.store(false, Ordering::Release);
+        BOUND_TEXTURE.store(0, AtomicOrdering::Release);
     }
 }
 
